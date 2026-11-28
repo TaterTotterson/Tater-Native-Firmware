@@ -4,7 +4,7 @@
 
 #include "board.h"
 
-#if !TATER_BOARD_RESPEAKER_XVF3800
+#if !TATER_BOARD_RESPEAKER_XVF3800 && !TATER_BOARD_ATOM_ECHO
 extern const uint8_t _binary_blip2_wav_start[] asm("_binary_blip2_wav_start");
 extern const uint8_t _binary_blip2_wav_end[] asm("_binary_blip2_wav_end");
 extern const uint8_t _binary_message_notification_4_wav_start[] asm("_binary_message_notification_4_wav_start");
@@ -30,7 +30,7 @@ extern const uint8_t _binary_turning_off_microphone_percussion_1_wav_end[] asm("
 #endif
 extern const uint8_t _binary_wake_word_triggered_wav_start[] asm("_binary_wake_word_triggered_wav_start");
 extern const uint8_t _binary_wake_word_triggered_wav_end[] asm("_binary_wake_word_triggered_wav_end");
-#if !TATER_BOARD_RESPEAKER_XVF3800
+#if !TATER_BOARD_RESPEAKER_XVF3800 && !TATER_BOARD_ATOM_ECHO
 extern const uint8_t _binary_waterdrop_wav_start[] asm("_binary_waterdrop_wav_start");
 extern const uint8_t _binary_waterdrop_wav_end[] asm("_binary_waterdrop_wav_end");
 #endif
@@ -39,7 +39,7 @@ extern const uint8_t _binary_waterdrop_wav_end[] asm("_binary_waterdrop_wav_end"
     { asset_id, _binary_##symbol_name##_wav_start, _binary_##symbol_name##_wav_end }
 
 static const tater_wake_sound_asset_t s_assets[] = {
-#if !TATER_BOARD_RESPEAKER_XVF3800
+#if !TATER_BOARD_RESPEAKER_XVF3800 && !TATER_BOARD_ATOM_ECHO
     WAKE_SOUND_ASSET("blip2", blip2),
     WAKE_SOUND_ASSET("message-notification-4", message_notification_4),
     WAKE_SOUND_ASSET("notification-ding", notification_ding),
@@ -53,7 +53,7 @@ static const tater_wake_sound_asset_t s_assets[] = {
     WAKE_SOUND_ASSET("turning-off-microphone-percussion-1", turning_off_microphone_percussion_1),
 #endif
     WAKE_SOUND_ASSET("wake_word_triggered", wake_word_triggered),
-#if !TATER_BOARD_RESPEAKER_XVF3800
+#if !TATER_BOARD_RESPEAKER_XVF3800 && !TATER_BOARD_ATOM_ECHO
     WAKE_SOUND_ASSET("waterdrop", waterdrop),
 #endif
 };
@@ -71,7 +71,7 @@ const tater_wake_sound_asset_t *tater_wake_sound_asset_lookup(const char *id)
             return &s_assets[i];
         }
     }
-#if TATER_BOARD_RESPEAKER_XVF3800
+#if TATER_BOARD_RESPEAKER_XVF3800 || TATER_BOARD_ATOM_ECHO
     /* Catalog sounds omitted from the constrained image use the standard cue. */
     return &s_assets[0];
 #else

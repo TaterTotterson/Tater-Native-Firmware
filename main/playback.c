@@ -28,21 +28,22 @@
 #include "sendspin_player.h"
 #include "task_cleanup.h"
 #include "tater_protocol.h"
+#include "wake_engine.h"
 
 static const char *TAG = "tater_playback";
-static const size_t PLAYBACK_HTTP_READ_SIZE = 8192;
+static const size_t PLAYBACK_HTTP_READ_SIZE = TATER_BOARD_ATOM_ECHO ? 1024 : 8192;
 static const size_t PLAYBACK_HEADER_LIMIT = 16 * 1024;
 static const size_t PLAYBACK_CODEC_OUT_INITIAL = 4096;
-static const size_t PLAYBACK_WAV_JITTER_CAPACITY = 512 * 1024;
-static const size_t PLAYBACK_WAV_PREBUFFER_SMALL = 32 * 1024;
-static const size_t PLAYBACK_WAV_PREBUFFER_MEDIUM = 64 * 1024;
-static const size_t PLAYBACK_WAV_PREBUFFER_LARGE = 128 * 1024;
-static const size_t PLAYBACK_MP3_JITTER_CAPACITY = 128 * 1024;
-static const size_t PLAYBACK_MP3_PREBUFFER = 64 * 1024;
-static const size_t PLAYBACK_FLAC_JITTER_CAPACITY = 512 * 1024;
-static const size_t PLAYBACK_FLAC_PREBUFFER = 256 * 1024;
+static const size_t PLAYBACK_WAV_JITTER_CAPACITY = TATER_BOARD_ATOM_ECHO ? 12 * 1024 : 512 * 1024;
+static const size_t PLAYBACK_WAV_PREBUFFER_SMALL = TATER_BOARD_ATOM_ECHO ? 2048 : 32 * 1024;
+static const size_t PLAYBACK_WAV_PREBUFFER_MEDIUM = TATER_BOARD_ATOM_ECHO ? 4096 : 64 * 1024;
+static const size_t PLAYBACK_WAV_PREBUFFER_LARGE = TATER_BOARD_ATOM_ECHO ? 8192 : 128 * 1024;
+static const size_t PLAYBACK_MP3_JITTER_CAPACITY = TATER_BOARD_ATOM_ECHO ? 8 * 1024 : 128 * 1024;
+static const size_t PLAYBACK_MP3_PREBUFFER = TATER_BOARD_ATOM_ECHO ? 4096 : 64 * 1024;
+static const size_t PLAYBACK_FLAC_JITTER_CAPACITY = TATER_BOARD_ATOM_ECHO ? 12 * 1024 : 512 * 1024;
+static const size_t PLAYBACK_FLAC_PREBUFFER = TATER_BOARD_ATOM_ECHO ? 4096 : 256 * 1024;
 static const uint32_t PLAYBACK_HTTP_READER_TASK_STACK = 4096;
-static const uint32_t PLAYBACK_URL_TASK_STACK = 16384;
+static const uint32_t PLAYBACK_URL_TASK_STACK = TATER_BOARD_ATOM_ECHO ? 8192 : 16384;
 static const uint32_t PLAYBACK_TONE_TASK_STACK = 8192;
 static const uint32_t PLAYBACK_SCENE_BACKGROUND_TASK_STACK = 16384;
 static const uint32_t PLAYBACK_STOP_WAIT_MS = 3000;
@@ -558,6 +559,12 @@ static bool playback_begin_start(void)
     }
 
     s_output_mode = PLAYBACK_OUTPUT_NONE;
+#if TATER_BOARD_ATOM_ECHO
+    if (!tater_wake_engine_prepare_playback()) {
+        if (s_lifecycle_lock) xSemaphoreGive(s_lifecycle_lock);
+        return false;
+    }
+#endif
     if (tater_sendspin_begin_native_overlay()) {
         s_output_mode = PLAYBACK_OUTPUT_SENDSPIN_OVERLAY;
     } else {
@@ -589,6 +596,9 @@ static esp_err_t playback_start_failed(esp_err_t err)
     s_task = NULL;
     s_playing = false;
     s_abort = false;
+#if TATER_BOARD_ATOM_ECHO
+    tater_wake_engine_finish_playback();
+#endif
     playback_release_output();
     playback_end_start();
     return err;
@@ -602,6 +612,9 @@ static void playback_mark_finished(void)
         s_task = NULL;
         s_playing = false;
         s_abort = false;
+#if TATER_BOARD_ATOM_ECHO
+        tater_wake_engine_finish_playback();
+#endif
         playback_release_output();
         return;
     }
@@ -1355,11 +1368,13 @@ static esp_err_t audio_codec_register_once(void)
         return mp3_err == ESP_AUDIO_ERR_MEM_LACK ? ESP_ERR_NO_MEM : ESP_FAIL;
     }
 
+#if !TATER_BOARD_ATOM_ECHO
     esp_audio_err_t flac_err = esp_flac_dec_register();
     if (flac_err != ESP_AUDIO_ERR_OK && flac_err != ESP_AUDIO_ERR_ALREADY_EXIST) {
         ESP_LOGE(TAG, "flac decoder register failed err=%d", flac_err);
         return flac_err == ESP_AUDIO_ERR_MEM_LACK ? ESP_ERR_NO_MEM : ESP_FAIL;
     }
+#endif
 
     registered = true;
     return ESP_OK;
@@ -1473,7 +1488,8 @@ static esp_err_t codec_stream_feed(codec_stream_state_t *stream, uint8_t *data, 
             if (out.needed_size <= stream->out_cap) {
                 return ESP_FAIL;
             }
-            uint8_t *new_buf = heap_caps_realloc(stream->out_buf, out.needed_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            uint8_t *new_buf = heap_caps_realloc(stream->out_buf, out.needed_size,
+                (TATER_BOARD_ATOM_ECHO ? MALLOC_CAP_INTERNAL : MALLOC_CAP_SPIRAM) | MALLOC_CAP_8BIT);
             if (!new_buf) {
                 new_buf = heap_caps_realloc(stream->out_buf, out.needed_size, MALLOC_CAP_8BIT);
             }
@@ -2999,6 +3015,17 @@ esp_err_t tater_playback_init(void)
     if (codec_err != ESP_OK) {
         ESP_LOGW(TAG, "mp3/flac decoder registration deferred err=%s", esp_err_to_name(codec_err));
     }
+#if TATER_BOARD_ATOM_ECHO
+    // The simple decoder lazily initializes parser/registry state. Do that
+    // before the model and history reserve large contiguous allocations.
+    if (codec_err == ESP_OK) {
+        esp_audio_simple_dec_cfg_t config = {.dec_type = ESP_AUDIO_SIMPLE_DEC_TYPE_MP3};
+        esp_audio_simple_dec_handle_t decoder = NULL;
+        if (esp_audio_simple_dec_open(&config, &decoder) == ESP_AUDIO_ERR_OK) {
+            esp_audio_simple_dec_close(decoder);
+        }
+    }
+#endif
     return ESP_OK;
 }
 
@@ -3056,6 +3083,7 @@ esp_err_t tater_playback_play_url_local(const char *url)
 
 esp_err_t tater_playback_play_scene(const tater_playback_scene_t *scene)
 {
+    if (!TATER_CAP_AUDIO_SCENES) return ESP_ERR_NOT_SUPPORTED;
     if (!scene || !scene->foreground_url || !scene->foreground_url[0]) {
         return ESP_ERR_INVALID_ARG;
     }

@@ -13,11 +13,39 @@
 #include "esp_timer.h"
 #include "leds.h"
 #include "wake_model_policy.h"
+#if TATER_BOARD_ATOM_ECHO
+#include "nvs.h"
+#endif
 
 static const char *TAG = "tater_settings";
 
 static tater_live_settings_t s_settings;
+void tater_live_settings_reset_wake_audio_streaming(void)
+{
+    s_settings.wake_audio_streaming = false;
+    s_settings.wake_audio_streaming_version = 0;
+#if TATER_BOARD_ATOM_ECHO
+    s_settings.capture_wake_audio = false;
+    s_settings.capture_close_misses = false;
+    snprintf(s_settings.wake_verifier_mode, sizeof(s_settings.wake_verifier_mode), "off");
+#endif
+}
 static int64_t s_screen_time_sync_us;
+
+static bool valid_activation_mode(const char *mode)
+{
+    return mode && (strcmp(mode, "wake_word") == 0 || strcmp(mode, "push_to_talk") == 0 || strcmp(mode, "both") == 0);
+}
+
+bool tater_live_settings_wake_enabled(void)
+{
+    return strcmp(s_settings.activation_mode, "push_to_talk") != 0;
+}
+
+bool tater_live_settings_push_to_talk_enabled(void)
+{
+    return strcmp(s_settings.activation_mode, "wake_word") != 0;
+}
 
 static void strlcpy_or_empty(char *dst, const char *src, size_t dst_len)
 {
@@ -137,6 +165,18 @@ static uint16_t json_time_minute(const cJSON *value, uint16_t fallback)
 
 void tater_live_settings_init_defaults(void)
 {
+    strlcpy_or_empty(s_settings.activation_mode, TATER_BOARD_ATOM_ECHO ? "both" : "wake_word", sizeof(s_settings.activation_mode));
+#if TATER_BOARD_ATOM_ECHO
+    nvs_handle_t options;
+    if (nvs_open("atom_voice", NVS_READONLY, &options) == ESP_OK) {
+        char mode[sizeof(s_settings.activation_mode)] = {0};
+        size_t size = sizeof(mode);
+        if (nvs_get_str(options, "activation", mode, &size) == ESP_OK && valid_activation_mode(mode)) {
+            strlcpy_or_empty(s_settings.activation_mode, mode, sizeof(s_settings.activation_mode));
+        }
+        nvs_close(options);
+    }
+#endif
     strlcpy_or_empty(s_settings.wake_engine, "micro_wake_word", sizeof(s_settings.wake_engine));
     strlcpy_or_empty(s_settings.wake_word, "hey_tater", sizeof(s_settings.wake_word));
     strlcpy_or_empty(s_settings.wake_word_url, "", sizeof(s_settings.wake_word_url));
@@ -152,14 +192,14 @@ void tater_live_settings_init_defaults(void)
 #else
     strlcpy_or_empty(s_settings.wake_environment, "balanced", sizeof(s_settings.wake_environment));
 #endif
-    s_settings.wake_threshold = 0.99f;
+    s_settings.wake_threshold = 0.97f;
     s_settings.wake_sliding_window = 5;
     s_settings.capture_wake_audio = false;
     s_settings.capture_close_misses = false;
-    s_settings.close_miss_threshold = 0.82f;
+    s_settings.close_miss_threshold = 0.80f;
     strlcpy_or_empty(s_settings.trainer_app_url, "http://trainer.local:8789", sizeof(s_settings.trainer_app_url));
     strlcpy_or_empty(s_settings.wake_verifier_mode, "off", sizeof(s_settings.wake_verifier_mode));
-    s_settings.wake_verifier_window_ms = 1000;
+    s_settings.wake_verifier_window_ms = TATER_BOARD_ATOM_ECHO ? 1500 : 1000;
     s_settings.wake_verifier_timeout_ms = 500;
     s_settings.wake_sound_enabled = false;
     strlcpy_or_empty(s_settings.wake_sound, "no_sound", sizeof(s_settings.wake_sound));
@@ -242,6 +282,26 @@ bool tater_live_settings_apply_json(const cJSON *payload)
     }
 
     const cJSON *wake_engine = cJSON_GetObjectItem(payload, "wake_engine");
+    const cJSON *activation_mode = cJSON_GetObjectItem(payload, "activation_mode");
+    bool options_changed = false;
+    if (cJSON_IsString(activation_mode) && valid_activation_mode(activation_mode->valuestring)
+            && strcmp(s_settings.activation_mode, activation_mode->valuestring) != 0) {
+        strlcpy_or_empty(s_settings.activation_mode, activation_mode->valuestring, sizeof(s_settings.activation_mode));
+        options_changed = true;
+    }
+#if TATER_BOARD_ATOM_ECHO
+    if (options_changed) {
+        nvs_handle_t options;
+        if (nvs_open("atom_voice", NVS_READWRITE, &options) == ESP_OK) {
+            esp_err_t err = nvs_set_str(options, "activation", s_settings.activation_mode);
+            if (err == ESP_OK) err = nvs_commit(options);
+            nvs_close(options);
+            ESP_ERROR_CHECK_WITHOUT_ABORT(err);
+        }
+    }
+#else
+    (void)options_changed;
+#endif
     const cJSON *wake_word = cJSON_GetObjectItem(payload, "wake_word");
     const cJSON *wake_word_url = cJSON_GetObjectItem(payload, "wake_word_url");
     const cJSON *wake_model_revision = cJSON_GetObjectItem(payload, "wake_model_revision");
@@ -250,6 +310,13 @@ bool tater_live_settings_apply_json(const cJSON *payload)
     const cJSON *wake_threshold = cJSON_GetObjectItem(payload, "wake_threshold");
     const cJSON *wake_sliding_window = cJSON_GetObjectItem(payload, "wake_sliding_window");
     const cJSON *capture_wake_audio = cJSON_GetObjectItem(payload, "capture_wake_audio");
+    s_settings.wake_audio_streaming = json_bool(cJSON_GetObjectItem(payload, "wake_audio_streaming"), s_settings.wake_audio_streaming);
+    s_settings.wake_audio_streaming_version = json_u8_range(
+        cJSON_GetObjectItem(payload, "wake_audio_streaming_version"), s_settings.wake_audio_streaming_version, 0, 2);
+    if (!s_settings.wake_audio_streaming) s_settings.wake_audio_streaming_version = 0;
+#if TATER_BOARD_ATOM_ECHO
+    if (s_settings.wake_audio_streaming) s_settings.wake_audio_streaming_version = 1;
+#endif
     const cJSON *capture_close_misses = cJSON_GetObjectItem(payload, "capture_close_misses");
     const cJSON *close_miss_threshold = cJSON_GetObjectItem(payload, "close_miss_threshold");
     const cJSON *trainer_app_url = cJSON_GetObjectItem(payload, "trainer_app_url");
@@ -445,6 +512,16 @@ bool tater_live_settings_apply_json(const cJSON *payload)
     if (cJSON_IsString(logging_level) && logging_level->valuestring && logging_level->valuestring[0]) {
         strlcpy_or_empty(s_settings.logging_level, logging_level->valuestring, sizeof(s_settings.logging_level));
     }
+#if TATER_BOARD_ATOM_ECHO
+    /* These workloads require PSRAM or a simultaneous playback/mic path. */
+    if (!s_settings.wake_audio_streaming) tater_live_settings_reset_wake_audio_streaming();
+    /* A shorter tail can lose the wake phrase before MWW confirms it. Keep
+     * the full bounded window on Atom, independent of larger-board tuning. */
+    s_settings.wake_verifier_window_ms = 1500;
+    s_settings.barge_in_enabled = false;
+    s_settings.aec_enabled = false;
+    s_settings.wake_sound_url[0] = '\0';
+#endif
     if (tater_wake_model_config_changed(
             previous_wake_word,
             previous_wake_word_url,
@@ -505,6 +582,7 @@ void tater_live_settings_add_status(cJSON *payload)
         return;
     }
     cJSON *settings = cJSON_CreateObject();
+    cJSON_AddStringToObject(settings, "activation_mode", s_settings.activation_mode);
     cJSON_AddStringToObject(settings, "wake_engine", s_settings.wake_engine);
     cJSON_AddStringToObject(settings, "wake_word", s_settings.wake_word);
     cJSON_AddStringToObject(settings, "wake_word_url", s_settings.wake_word_url);

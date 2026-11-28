@@ -18,7 +18,9 @@ DEFAULT_LATEST_URL = "https://github.com/TaterTotterson/Tater-Native-Firmware/re
 CACHE_ROOT = Path.home() / ".taterassistant" / "native_firmware_cache"
 APP_PARTITION_OFFSETS = ["0x20000", "0x320000", "0x620000"]
 APP_PARTITION_SIZE = 0x300000
+APP_PARTITION_SIZE_BY_FLASH_SIZE = {"4mb": 0x1C0000, "8mb": APP_PARTITION_SIZE, "16mb": APP_PARTITION_SIZE}
 APP_PARTITION_OFFSETS_BY_FLASH_SIZE = {
+    "4mb": ["0x10000", "0x1d0000"],
     "8mb": ["0x20000", "0x320000"],
     "16mb": APP_PARTITION_OFFSETS,
 }
@@ -97,6 +99,9 @@ def load_manifest(latest_url: str, *, latest_file: str = "") -> tuple[dict[str, 
 def normalize_board_key(board: str) -> str:
     clean = text(board).lower().replace("_", "-").replace(" ", "-")
     aliases = {
+        "atom-echo": "atom_echo",
+        "atomecho": "atom_echo",
+        "m5stack-atom-echo": "atom_echo",
         "sat1": "satellite1",
         "sat-1": "satellite1",
         "satellite-1": "satellite1",
@@ -158,7 +163,7 @@ def download_or_copy_artifact(artifact: dict[str, Any], manifest_source: str) ->
 
 def find_ports() -> list[str]:
     candidates: list[str] = []
-    for pattern in ("/dev/cu.usbmodem*", "/dev/ttyACM*", "/dev/ttyUSB*", "/dev/cu.SLAB_USBtoUART*"):
+    for pattern in ("/dev/cu.usbmodem*", "/dev/cu.usbserial-*", "/dev/ttyACM*", "/dev/ttyUSB*", "/dev/cu.SLAB_USBtoUART*"):
         candidates.extend(str(path) for path in sorted(Path("/").glob(pattern.lstrip("/"))))
     return candidates
 
@@ -203,6 +208,8 @@ def infer_local_flash_size(path: Path, explicit_flash_size: str = "") -> str:
     if clean:
         return clean
     name = str(path).lower()
+    if "atom_echo" in name or "atom-echo" in name:
+        return "4MB"
     if "respeaker" in name or "xvf3800" in name:
         return "8MB"
     return "16MB"
@@ -248,10 +255,11 @@ def main() -> int:
             raise SystemExit(f"App image not found: {image}")
         if "factory" in image.name:
             raise SystemExit("--app-image expects firmware.bin, not firmware.factory.bin.")
-        if image.stat().st_size > APP_PARTITION_SIZE:
-            raise SystemExit(f"App image is too large for the app partition: {image.stat().st_size} > {APP_PARTITION_SIZE}.")
         local_flash_size = infer_local_flash_size(image, args.flash_size)
-        artifact = {"flash_size": local_flash_size, "flash_mode": "dio", "flash_freq": "80m"}
+        slot_size = APP_PARTITION_SIZE_BY_FLASH_SIZE.get(local_flash_size.lower(), APP_PARTITION_SIZE)
+        if image.stat().st_size > slot_size:
+            raise SystemExit(f"App image is too large for the app partition: {image.stat().st_size} > {slot_size}.")
+        artifact = {"flash_size": local_flash_size, "flash_mode": "dio", "flash_freq": "40m" if local_flash_size.lower() == "4mb" else "80m"}
         app_offsets = parse_offsets(args.app_offsets, local_flash_size)
     elif args.image:
         image = Path(args.image).expanduser().resolve()
@@ -272,6 +280,7 @@ def main() -> int:
     flash_size = text(artifact.get("flash_size")) or "16MB"
     flash_mode = text(artifact.get("flash_mode")) or "dio"
     flash_freq = text(artifact.get("flash_freq")) or "40m"
+    chip = "esp32" if flash_size.lower() == "4mb" else "esp32s3"
 
     if app_offsets:
         print(f"Flashing app image {image} to {port} at {', '.join(app_offsets)}...")
@@ -282,7 +291,7 @@ def main() -> int:
             esptool_cmd
             + [
                 "--chip",
-                "esp32s3",
+                chip,
                 "--port",
                 port,
                 "--baud",
@@ -308,7 +317,7 @@ def main() -> int:
 
     if not args.no_erase:
         print(f"Erasing flash on {port}...")
-        subprocess.run(esptool_cmd + ["--chip", "esp32s3", "--port", port, "--baud", text(args.baud), "erase_flash"], check=True)
+        subprocess.run(esptool_cmd + ["--chip", chip, "--port", port, "--baud", text(args.baud), "erase_flash"], check=True)
     else:
         print("Warning: factory images still overwrite low flash regions, including provisioning data. Use --app-image to preserve setup.")
 
@@ -317,7 +326,7 @@ def main() -> int:
         esptool_cmd
         + [
             "--chip",
-            "esp32s3",
+            chip,
             "--port",
             port,
             "--baud",

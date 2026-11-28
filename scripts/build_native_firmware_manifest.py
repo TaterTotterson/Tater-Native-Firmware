@@ -18,6 +18,19 @@ from urllib.parse import quote
 FIRMWARE_ROOT = Path(__file__).resolve().parents[1]
 LOCAL_RELEASE_ROOT = FIRMWARE_ROOT / "release_assets"
 BOARDS: dict[str, dict[str, Any]] = {
+    "atom_echo": {
+        "env": "atom_echo",
+        "build_dir": "atom_echo",
+        "prebuilt_dir": "atom_echo",
+        "key": "atom_echo",
+        "label": "M5Stack Atom Echo",
+        "board": "atom-echo",
+        "header": FIRMWARE_ROOT / "main" / "boards" / "atom_echo" / "board_atom_echo.h",
+        "flash_size": "4MB",
+        "app_slot_size": 0x1C0000,
+        "chip_family": "ESP32",
+        "experimental": True,
+    },
     "satellite1": {
         "env": "sat1",
         "build_dir": "sat1",
@@ -165,7 +178,10 @@ def carry_forward(
         if not isinstance(key, str) or not key or key in by_key:
             raise SystemExit("The previous release contains a missing or duplicate board key.")
         by_key[key] = row
-    required = set(BOARDS) - updated_keys
+    required = {
+        key for key, board in BOARDS.items()
+        if not board.get("experimental") or key in by_key or key in index
+    } - updated_keys
     if required - by_key.keys() or required - index.keys():
         raise SystemExit("The previous release is missing an unaffected board; refusing to drop it.")
     carried_rows, carried_index = [], {}
@@ -253,8 +269,9 @@ def main() -> int:
         for path in (ota_src, factory_src):
             if not path.is_file():
                 raise SystemExit(f"Missing build output: {path}")
-        if ota_src.stat().st_size > 0x300000:
-            raise SystemExit(f"OTA image exceeds the 3 MiB application slot: {ota_src}")
+        slot_size = board.get("app_slot_size", 0x300000)
+        if ota_src.stat().st_size > slot_size:
+            raise SystemExit(f"OTA image exceeds its {slot_size // 1024} KiB application slot: {ota_src}")
         ota_bytes = ota_src.read_bytes()
         if board_version.encode("utf-8") + b"\0" not in ota_bytes:
             raise SystemExit(f"OTA image does not contain its board firmware version: {board_version}")
@@ -293,6 +310,7 @@ def main() -> int:
             "display_version": board_display,
             "project": "tater.native_satellite",
             "flash_size": flash_size,
+            "chip_family": board.get("chip_family", "ESP32-S3"),
             "artifacts": {
                 "ota": artifact(ota_dst, kind="ota", repo_path=ota_ref, flash_size=flash_size),
                 "factory": artifact(factory_dst, kind="factory", repo_path=factory_ref, flash_size=flash_size),

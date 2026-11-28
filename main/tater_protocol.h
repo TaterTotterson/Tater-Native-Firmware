@@ -1,4 +1,5 @@
 #pragma once
+#include "wake_audio_stream.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -6,6 +7,7 @@
 
 #include "ble_scanner.h"
 #include "tater_config.h"
+#include "segmented_audio.h"
 
 typedef enum {
     TATER_STATE_DISCONNECTED = 0,
@@ -48,6 +50,11 @@ const char *tater_protocol_room(void);
 const char *tater_protocol_server_url(void);
 const char *tater_protocol_token(void);
 void tater_protocol_send_status(const char *state);
+void tater_protocol_prepare_wake_memory(void);
+bool tater_protocol_queue_wake_audio(const tater_wake_audio_request_t *request);
+/* Success transfers this one immutable PCM allocation to the TX scheduler. */
+bool tater_protocol_queue_native_wake_audio(const tater_wake_audio_request_t *request, int16_t *pcm);
+void tater_protocol_wait_wake_audio(void);
 void tater_protocol_start_voice(const char *wake_word, const char *source);
 void tater_protocol_start_voice_with_wake_boundary(
     const char *wake_word,
@@ -55,6 +62,19 @@ void tater_protocol_start_voice_with_wake_boundary(
     const int16_t *preroll,
     size_t preroll_samples,
     size_t boundary_sample
+);
+/* Consumes preroll on every path, including disconnected/muted rejection. */
+void tater_protocol_start_voice_with_wake_boundary_owned(
+    const char *wake_word,
+    const char *source,
+    int16_t *preroll,
+    size_t preroll_samples,
+    size_t boundary_sample
+);
+/* Consumes every block, including on disconnected/muted rejection. */
+void tater_protocol_start_voice_with_segmented_boundary_owned(
+    const char *wake_word, const char *source, tater_segmented_audio_t *preroll,
+    size_t preroll_samples, size_t boundary_sample
 );
 void tater_protocol_start_voice_with_conversation(const char *wake_word, const char *source, const char *conversation_id);
 void tater_protocol_stop_voice(bool abort);

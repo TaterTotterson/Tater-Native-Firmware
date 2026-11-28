@@ -92,7 +92,7 @@ class ReleasePackagingTest(unittest.TestCase):
         manifest = json.loads(next(release.glob("*-manifest.json")).read_text())
         latest = json.loads((release / "latest.json").read_text())
         self.assertEqual(manifest["updated_boards"], ["satellite1"])
-        self.assertEqual(len(manifest["devices"]), 4)
+        self.assertEqual(len(manifest["devices"]), len(self.boards))
         self.assertEqual(len(list(release.glob("*.bin"))), 2)
         rows = {row["key"]: row for row in manifest["devices"]}
         for row in self.old_manifest["devices"]:
@@ -133,14 +133,39 @@ class ReleasePackagingTest(unittest.TestCase):
                 (build / "firmware.bin").write_bytes(package.read_version(board).encode() + b"\0" + payload)
                 (build / "firmware.factory.bin").write_bytes(b"factory")
         self.assertEqual(self.invoke(board="all", baseline=False), 0)
-        self.assertEqual(len(list((self.root / "release").glob("*.bin"))), 8)
+        self.assertEqual(len(list((self.root / "release").glob("*.bin"))), 2 * len(self.boards))
+
+    def test_atom_uses_esp32_and_its_smaller_ota_slots(self):
+        board = self.boards["atom_echo"]
+        build = self.root / ".pio" / "build" / board["build_dir"]
+        (build / "firmware.bin").write_bytes(package.read_version(board).encode() + b"\0")
+        (build / "firmware.factory.bin").write_bytes(b"factory")
+        self.assertEqual(self.invoke(board="atom_echo", public=False, baseline=False), 0)
+        manifest = json.loads(next((self.root / "release").glob("*-manifest.json")).read_text())
+        atom = manifest["devices"][0]
+        self.assertEqual(atom["flash_size"], "4MB")
+        self.assertEqual(atom["chip_family"], "ESP32")
+        self.assertEqual(flasher.normalize_board_key("m5stack-atom-echo"), "atom_echo")
+        self.assertEqual(flasher.infer_local_flash_size(build / "firmware.bin"), "4MB")
+        self.assertEqual(flasher.parse_offsets("all", "4MB"), ["0x10000", "0x1d0000"])
+        (build / "firmware.bin").write_bytes(b"x" * (board["app_slot_size"] + 1))
+        with self.assertRaisesRegex(SystemExit, "application slot"):
+            self.invoke(board="atom_echo", public=False, baseline=False)
+
+    def test_existing_board_release_can_preserve_baseline_before_first_atom_release(self):
+        self.old_manifest["devices"] = [row for row in self.old_manifest["devices"] if row["key"] != "atom_echo"]
+        del self.old_latest["boards"]["atom_echo"]
+        self.assertEqual(self.invoke(), 0)
+        latest = json.loads((self.root / "release/latest.json").read_text())
+        self.assertNotIn("atom_echo", latest["boards"])
+        self.assertEqual(len(latest["boards"]), len(self.boards) - 1)
 
     def test_refuses_missing_or_corrupt_unaffected_board(self):
         cases = ("missing", "duplicate", "index_version", "release_version", "relative_url", "invalid_size", "missing_artifacts")
         for case in cases:
             with self.subTest(case=case):
                 manifest, latest = copy.deepcopy(self.old_manifest), copy.deepcopy(self.old_latest)
-                row = manifest["devices"][1]
+                row = next(row for row in manifest["devices"] if row["key"] != "satellite1")
                 if case == "missing":
                     manifest["devices"].remove(row)
                 elif case == "duplicate":
@@ -163,7 +188,7 @@ class ReleasePackagingTest(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "embedded XMOS"):
             self.invoke()
         self.ota.write_bytes(b"x" * (0x300000 + 1))
-        with self.assertRaisesRegex(SystemExit, "3 MiB"):
+        with self.assertRaisesRegex(SystemExit, "application slot"):
             self.invoke()
 
     def test_refuses_stale_native_version(self):

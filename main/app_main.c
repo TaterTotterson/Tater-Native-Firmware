@@ -25,6 +25,7 @@
 #include "wake_engine.h"
 #include "wifi_station.h"
 #include "network_manager.h"
+#include "native_settings.h"
 #include "usb_ethernet.h"
 
 #include <inttypes.h>
@@ -134,6 +135,9 @@ void app_main(void)
     ESP_ERROR_CHECK(tater_config_load(&s_config));
     ESP_ERROR_CHECK(tater_leds_init());
     ESP_ERROR_CHECK(tater_button_init());
+#if TATER_BOARD_ATOM_ECHO
+    tater_live_settings_init_defaults();
+#endif
 
     ESP_ERROR_CHECK(tater_network_init());
     esp_err_t usb_err = tater_usb_ethernet_start();
@@ -145,9 +149,20 @@ void app_main(void)
         ESP_LOGW(TAG, "network setup required; starting provisioning (usb=%s)", tater_usb_ethernet_status());
         tater_leds_set_state(TATER_STATE_PROVISIONING);
         ESP_ERROR_CHECK(tater_provisioning_start(&s_config));
+#if TATER_BOARD_ATOM_ECHO
+        ESP_ERROR_CHECK(tater_audio_i2s_init());
+        ESP_ERROR_CHECK(tater_playback_init());
+        tater_wake_engine_set_setup_diagnostics(true);
+        ESP_ERROR_CHECK_WITHOUT_ABORT(tater_wake_engine_init());
+        tater_audio_i2s_start_task();
+        ESP_LOGI(TAG, "USB wake diagnostics active during setup; say Hey Tater to test wake and boundary models");
+#endif
         int tick = 0;
         while (true) {
             vTaskDelay(pdMS_TO_TICKS(1000));
+#if TATER_BOARD_ATOM_ECHO
+            tater_wake_engine_poll();
+#endif
             if (++tick >= 10) {
                 ESP_LOGI(
                     TAG,

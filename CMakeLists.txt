@@ -1,5 +1,12 @@
 cmake_minimum_required(VERSION 3.16)
 
+if(TATER_NATIVE_BUILD_ENV STREQUAL "atom_echo")
+    set(SDKCONFIG_DEFAULTS "${CMAKE_SOURCE_DIR}/sdkconfig.atom_echo.defaults")
+    file(STRINGS "${CMAKE_SOURCE_DIR}/main/boards/atom_echo/board_atom_echo.h" ATOM_VERSION_LINE
+        REGEX "^#define TATER_FIRMWARE_VERSION ")
+    string(REGEX REPLACE ".*\"([^\"]+)\".*" "\\1" PROJECT_VER "${ATOM_VERSION_LINE}")
+endif()
+
 option(TATER_USB_ETHERNET "Build RTL8152 USB Ethernet support" OFF)
 if(TATER_USB_ETHERNET)
     if(NOT SDKCONFIG_DEFAULTS)
@@ -9,7 +16,17 @@ if(TATER_USB_ETHERNET)
 endif()
 
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+if(TATER_NATIVE_BUILD_ENV STREQUAL "atom_echo")
+    idf_build_set_property(DEPENDENCIES_LOCK "${CMAKE_SOURCE_DIR}/dependencies.atom_echo.lock")
+endif()
 project(tater_native_satellite)
+
+if(TATER_NATIVE_BUILD_ENV STREQUAL "atom_echo")
+    # The original ESP32 has no S3 vector instructions. Optimize the hot
+    # inference/frontend loops while retaining size optimization elsewhere.
+    target_compile_options(__idf_espressif__esp-nn PRIVATE -O3)
+    target_compile_options(__idf_tflm_microfrontend PRIVATE -O3)
+endif()
 
 # ESP-IDF's component manager can refresh managed_components after configure. Make the patch a
 # build dependency of the vendor component so local and clean CI builds both retain support for

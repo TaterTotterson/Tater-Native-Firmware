@@ -6,6 +6,9 @@
 #include "cJSON.h"
 
 typedef struct {
+    bool wake_audio_streaming;
+    uint8_t wake_audio_streaming_version;
+    char activation_mode[16];
     char wake_engine[32];
     char wake_word[32];
     char wake_word_url[256];
@@ -51,6 +54,7 @@ typedef struct {
 } tater_live_settings_t;
 
 void tater_live_settings_init_defaults(void);
+void tater_live_settings_reset_wake_audio_streaming(void);
 const tater_live_settings_t *tater_live_settings_get(void);
 void tater_live_settings_set_volume_percent(uint8_t volume_percent);
 uint8_t tater_live_settings_adjust_volume(int delta_percent);
@@ -58,3 +62,5 @@ bool tater_live_settings_set_muted(bool muted);
 bool tater_live_settings_apply_json(const cJSON *payload);
 void tater_live_settings_add_status(cJSON *payload);
 bool tater_live_settings_local_seconds(uint32_t *seconds_since_midnight);
+bool tater_live_settings_wake_enabled(void);
+bool tater_live_settings_push_to_talk_enabled(void);

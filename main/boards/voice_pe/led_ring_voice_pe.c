@@ -16,7 +16,7 @@
 #include "led_strip.h"
 #include "native_settings.h"
 
-#if !TATER_BOARD_S3_BOX
+#if !TATER_BOARD_S3_BOX && !TATER_BOARD_ATOM_ECHO
 
 static const char *TAG = "tater_leds";
 

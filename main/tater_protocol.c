@@ -1,6 +1,7 @@
 #include "tater_protocol.h"
 
 #include <stdio.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -44,7 +45,13 @@
 
 static const char *TAG = "tater_proto";
 
-#if TATER_BOARD_SAT1
+#if TATER_BOARD_ATOM_ECHO
+// Keep each 640-byte PCM message in one frame. A small receive buffer still
+// leaves enough memory for inference; larger JSON messages are fragmented.
+#define TATER_WS_BUFFER_SIZE 1024
+#define TATER_WS_TX_FRAGMENT_SIZE 1024
+#define TATER_WAKE_VERIFY_TX_FRAGMENT_SIZE 1024
+#elif TATER_BOARD_SAT1
 /*
  * The Espressif websocket transport doesn't retry a partial payload write
  * within the same frame, so larger frames can become malformed even though
@@ -187,8 +194,8 @@ typedef struct {
 #define TATER_PLAYBACK_VISUAL_HOLD_MS 30000
 
 #define TATER_AUDIO_PREROLL_SAMPLES (TATER_MIC_SAMPLE_RATE)
-#define TATER_AUDIO_PREROLL_FALLBACK_SAMPLES (TATER_MIC_SAMPLE_RATE / 4)
-#define TATER_AUDIO_TX_QUEUE_CHUNKS 128
+#define TATER_AUDIO_PREROLL_FALLBACK_SAMPLES (TATER_MIC_SAMPLE_RATE / (TATER_BOARD_ATOM_ECHO ? 10 : 4))
+#define TATER_AUDIO_TX_QUEUE_CHUNKS (TATER_BOARD_ATOM_ECHO ? 12 : 128)
 #ifndef TATER_AUDIO_TX_BATCH_FRAMES
 #define TATER_AUDIO_TX_BATCH_FRAMES 320
 #endif
@@ -199,9 +206,10 @@ typedef struct {
 #define TATER_AUDIO_TX_SEND_TIMEOUT_MS 3000
 #define TATER_AUDIO_TX_LINK_DOWN_FAILURES 3
 #define TATER_AUDIO_TX_DRAIN_WAIT_MS 250
-#define TATER_AUDIO_TX_CONGESTED_DEPTH 112
-#define TATER_AUDIO_TX_RECOVERY_DEPTH 48
+#define TATER_AUDIO_TX_CONGESTED_DEPTH (TATER_BOARD_ATOM_ECHO ? s_audio_tx_capacity - 2 : 112)
+#define TATER_AUDIO_TX_RECOVERY_DEPTH (TATER_BOARD_ATOM_ECHO ? s_audio_tx_capacity / 2 : 48)
 #define TATER_AUDIO_TX_SLOW_SEND_MS 1200
+#define TATER_WAKE_AUDIO_VERIFY_QUEUE_LIMIT 4
 #define TATER_VOICE_START_ACK_GRACE_MS 500
 #define TATER_CONTINUED_REOPEN_HARD_TIMEOUT_MS 12000
 
@@ -232,7 +240,16 @@ static size_t s_audio_preroll_count;
 static int16_t *s_wake_preroll;
 static size_t s_wake_preroll_count;
 static size_t s_wake_preroll_boundary;
+#if TATER_BOARD_ATOM_ECHO
+static bool s_atom_preroll_pending;
+static size_t s_atom_preroll_offset;
+static bool s_atom_preroll_marker_sent;
+static tater_segmented_audio_t s_atom_segmented_preroll;
+#endif
 static tater_audio_tx_chunk_t *s_audio_tx_queue;
+#if TATER_BOARD_ATOM_ECHO
+static tater_audio_tx_chunk_t *s_atom_audio_tx_extension;
+#endif
 static size_t s_audio_tx_capacity;
 static size_t s_audio_tx_head;
 static size_t s_audio_tx_count;
@@ -245,6 +262,25 @@ static uint32_t s_audio_tx_overruns;
 static uint32_t s_audio_tx_send_timeouts;
 static uint32_t s_audio_tx_last_send_ms;
 static uint32_t s_audio_tx_last_queue_depth;
+#if TATER_BOARD_ATOM_ECHO
+static tater_wake_audio_request_t s_wake_audio_requests[2];
+static size_t s_wake_audio_head, s_wake_audio_count;
+static bool s_wake_audio_sending;
+static bool atom_send_wake_audio(void);
+#else
+typedef struct {
+    tater_wake_audio_request_t request;
+    int16_t *pcm;
+    uint32_t epoch, verify_sent, prefix_sent;
+    int64_t queued_us, idle_since_us;
+    bool started;
+} native_wake_job_t;
+static native_wake_job_t s_native_wake_jobs[2];
+static _Atomic uint32_t s_native_wake_epoch;
+static bool native_wake_stream_service(bool high_priority_only);
+static bool native_wake_stream_pending(void);
+static void native_wake_stream_invalidate(void);
+#endif
 static int64_t s_status_deferred_log_us;
 
 static double now_seconds(void)
@@ -718,7 +754,8 @@ static esp_err_t audio_tx_init(void)
         return ESP_ERR_NO_MEM;
     }
 
-    const size_t bytes = sizeof(tater_audio_tx_chunk_t) * TATER_AUDIO_TX_QUEUE_CHUNKS;
+    size_t capacity = TATER_AUDIO_TX_QUEUE_CHUNKS;
+    const size_t bytes = sizeof(tater_audio_tx_chunk_t) * capacity;
     s_audio_tx_queue = (tater_audio_tx_chunk_t *)heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!s_audio_tx_queue) {
         s_audio_tx_queue = (tater_audio_tx_chunk_t *)heap_caps_malloc(bytes, MALLOC_CAP_8BIT);
@@ -727,9 +764,64 @@ static esp_err_t audio_tx_init(void)
         return ESP_ERR_NO_MEM;
     }
     memset(s_audio_tx_queue, 0, bytes);
-    s_audio_tx_capacity = TATER_AUDIO_TX_QUEUE_CHUNKS;
+    s_audio_tx_capacity = capacity;
     ESP_LOGI(TAG, "audio tx queue ready chunks=%u bytes=%u", (unsigned)s_audio_tx_capacity, (unsigned)bytes);
     return ESP_OK;
+}
+
+static tater_audio_tx_chunk_t *audio_tx_chunk_at(size_t index)
+{
+#if TATER_BOARD_ATOM_ECHO
+    if (index >= TATER_AUDIO_TX_QUEUE_CHUNKS) {
+        return &s_atom_audio_tx_extension[index - TATER_AUDIO_TX_QUEUE_CHUNKS];
+    }
+#endif
+    return &s_audio_tx_queue[index];
+}
+
+#if TATER_BOARD_ATOM_ECHO
+static void atom_audio_tx_resize(size_t capacity)
+{
+    if (!s_audio_tx_queue || s_audio_tx_capacity == capacity) return;
+    if (capacity == TATER_AUDIO_TX_QUEUE_CHUNKS) {
+        xSemaphoreTake(s_audio_tx_lock, portMAX_DELAY);
+        if (s_voice_active) { xSemaphoreGive(s_audio_tx_lock); return; }
+        tater_audio_tx_chunk_t *extension = s_atom_audio_tx_extension;
+        s_atom_audio_tx_extension = NULL;
+        s_audio_tx_capacity = capacity;
+        s_audio_tx_head = s_audio_tx_count = s_audio_tx_last_queue_depth = 0;
+        xSemaphoreGive(s_audio_tx_lock);
+        heap_caps_free(extension);
+        return;
+    }
+    if (capacity < TATER_AUDIO_TX_QUEUE_CHUNKS * 2) return;
+    size_t extra = capacity - TATER_AUDIO_TX_QUEUE_CHUNKS;
+    if (heap_caps_get_free_size(MALLOC_CAP_8BIT) < extra * sizeof(tater_audio_tx_chunk_t) + 8192) return;
+    tater_audio_tx_chunk_t *extension = heap_caps_malloc(extra * sizeof(*extension), MALLOC_CAP_8BIT);
+    if (!extension) return;
+    xSemaphoreTake(s_audio_tx_lock, portMAX_DELAY);
+    if (s_audio_tx_capacity != TATER_AUDIO_TX_QUEUE_CHUNKS || !s_voice_active) {
+        xSemaphoreGive(s_audio_tx_lock);
+        heap_caps_free(extension);
+        return;
+    }
+    // Keep the idle allocation at its original address. Freeing this separate
+    // voice-only extension restores the large model-arena block intact.
+    for (size_t i = 0; i < s_audio_tx_count; i++) {
+        extension[i] = s_audio_tx_queue[(s_audio_tx_head + i) % s_audio_tx_capacity];
+    }
+    s_atom_audio_tx_extension = extension;
+    s_audio_tx_capacity = capacity;
+    s_audio_tx_head = TATER_AUDIO_TX_QUEUE_CHUNKS;
+    xSemaphoreGive(s_audio_tx_lock);
+}
+#endif
+
+void tater_protocol_prepare_wake_memory(void)
+{
+#if TATER_BOARD_ATOM_ECHO
+    if (!s_voice_active) atom_audio_tx_resize(TATER_AUDIO_TX_QUEUE_CHUNKS);
+#endif
 }
 
 static void audio_tx_start_task(void)
@@ -861,6 +953,28 @@ static bool audio_tx_enqueue(const int16_t *pcm, size_t sample_count, const char
         bool log_drop = false;
         uint32_t dropped_after = 0;
         xSemaphoreTake(s_audio_tx_lock, portMAX_DELAY);
+#if TATER_BOARD_ATOM_ECHO
+        // The microphone produces 10 ms reads, but queue slots hold 20 ms.
+        // Fill the last PCM slot before reserving another one, especially
+        // while the sender is draining the saved boundary audio first.
+        if (s_audio_tx_count > 0) {
+            size_t last = (s_audio_tx_head + s_audio_tx_count - 1) % s_audio_tx_capacity;
+            tater_audio_tx_chunk_t *pending = audio_tx_chunk_at(last);
+            if (pending->kind == TATER_AUDIO_TX_PCM && pending->samples < TATER_AUDIO_TX_BATCH_FRAMES) {
+                size_t available = TATER_AUDIO_TX_BATCH_FRAMES - pending->samples;
+                size_t append = chunk_samples < available ? chunk_samples : available;
+                memcpy(pending->pcm + pending->samples, pcm + offset, append * sizeof(int16_t));
+                pending->samples += append;
+                offset += append;
+                chunk_samples -= append;
+            }
+        }
+        if (chunk_samples == 0) {
+            xSemaphoreGive(s_audio_tx_lock);
+            xSemaphoreGive(s_audio_tx_has_data);
+            continue;
+        }
+#endif
         if (s_audio_tx_count >= s_audio_tx_capacity) {
             s_audio_tx_head = (s_audio_tx_head + 1) % s_audio_tx_capacity;
             s_audio_tx_count--;
@@ -873,9 +987,9 @@ static bool audio_tx_enqueue(const int16_t *pcm, size_t sample_count, const char
         }
 
         size_t tail = (s_audio_tx_head + s_audio_tx_count) % s_audio_tx_capacity;
-        s_audio_tx_queue[tail].kind = TATER_AUDIO_TX_PCM;
-        s_audio_tx_queue[tail].samples = (uint16_t)chunk_samples;
-        memcpy(s_audio_tx_queue[tail].pcm, pcm + offset, chunk_samples * sizeof(int16_t));
+        audio_tx_chunk_at(tail)->kind = TATER_AUDIO_TX_PCM;
+        audio_tx_chunk_at(tail)->samples = (uint16_t)chunk_samples;
+        memcpy(audio_tx_chunk_at(tail)->pcm, pcm + offset, chunk_samples * sizeof(int16_t));
         s_audio_tx_count++;
         s_audio_tx_last_queue_depth = (uint32_t)s_audio_tx_count;
         if (s_audio_tx_count > s_audio_tx_high_water) {
@@ -910,8 +1024,8 @@ static bool audio_tx_enqueue_wake_boundary(void)
         return false;
     }
     size_t tail = (s_audio_tx_head + s_audio_tx_count) % s_audio_tx_capacity;
-    memset(&s_audio_tx_queue[tail], 0, sizeof(s_audio_tx_queue[tail]));
-    s_audio_tx_queue[tail].kind = TATER_AUDIO_TX_WAKE_BOUNDARY;
+    memset(audio_tx_chunk_at(tail), 0, sizeof(*audio_tx_chunk_at(tail)));
+    audio_tx_chunk_at(tail)->kind = TATER_AUDIO_TX_WAKE_BOUNDARY;
     s_audio_tx_count++;
     s_audio_tx_last_queue_depth = (uint32_t)s_audio_tx_count;
     if (s_audio_tx_count > s_audio_tx_high_water) {
@@ -930,7 +1044,7 @@ static bool audio_tx_peek(tater_audio_tx_chunk_t *out)
     bool ok = false;
     xSemaphoreTake(s_audio_tx_lock, portMAX_DELAY);
     if (s_audio_tx_count > 0) {
-        *out = s_audio_tx_queue[s_audio_tx_head];
+        *out = (*audio_tx_chunk_at(s_audio_tx_head));
         ok = true;
     }
     xSemaphoreGive(s_audio_tx_lock);
@@ -946,7 +1060,7 @@ static bool audio_tx_pop(tater_audio_tx_chunk_t *out, size_t *depth_after)
     bool ok = false;
     xSemaphoreTake(s_audio_tx_lock, portMAX_DELAY);
     if (s_audio_tx_count > 0) {
-        *out = s_audio_tx_queue[s_audio_tx_head];
+        *out = (*audio_tx_chunk_at(s_audio_tx_head));
         s_audio_tx_head = (s_audio_tx_head + 1) % s_audio_tx_capacity;
         s_audio_tx_count--;
         s_audio_tx_last_queue_depth = (uint32_t)s_audio_tx_count;
@@ -959,6 +1073,95 @@ static bool audio_tx_pop(tater_audio_tx_chunk_t *out, size_t *depth_after)
     }
     xSemaphoreGive(s_audio_tx_lock);
     return ok;
+}
+
+#if TATER_BOARD_ATOM_ECHO
+static bool atom_audio_tx_pop_pcm(tater_audio_tx_chunk_t *out, size_t max_samples, size_t *depth_after)
+{
+    if (!s_audio_tx_queue || !s_audio_tx_lock || !out || !max_samples) return false;
+    bool ok = false;
+    xSemaphoreTake(s_audio_tx_lock, portMAX_DELAY);
+    if (s_audio_tx_count > 0) {
+        tater_audio_tx_chunk_t *head = audio_tx_chunk_at(s_audio_tx_head);
+        if (head->kind == TATER_AUDIO_TX_PCM) {
+            *out = *head;
+            if (out->samples > max_samples) {
+                out->samples = max_samples;
+                head->samples -= max_samples;
+                memmove(head->pcm, head->pcm + max_samples, head->samples * sizeof(int16_t));
+            } else {
+                s_audio_tx_head = (s_audio_tx_head + 1) % s_audio_tx_capacity;
+                s_audio_tx_count--;
+            }
+            s_audio_tx_last_queue_depth = (uint32_t)s_audio_tx_count;
+            ok = true;
+        }
+    }
+    if (depth_after) *depth_after = s_audio_tx_count;
+    xSemaphoreGive(s_audio_tx_lock);
+    return ok;
+}
+
+/* Pull saved audio directly instead of putting seconds of pre-roll into the
+ * small live-audio queue. The TX worker bursts it ahead of live microphone
+ * frames, retaining exactly one boundary marker in the ordered stream. */
+static bool atom_preroll_pop(tater_audio_tx_chunk_t *chunk)
+{
+    if (!s_atom_preroll_pending) return false;
+    bool have_chunk = false;
+    xSemaphoreTake(s_send_lock, portMAX_DELAY);
+    if (!websocket_ready() || !s_voice_active || s_voice_start_pending) {
+        clear_audio_preroll_locked();
+    } else {
+        memset(chunk, 0, sizeof(*chunk));
+        bool segmented = s_atom_segmented_preroll.blocks[0] != NULL;
+        bool saved = s_wake_preroll || segmented;
+        if (saved && s_atom_preroll_offset == s_wake_preroll_boundary && !s_atom_preroll_marker_sent) {
+            chunk->kind = TATER_AUDIO_TX_WAKE_BOUNDARY;
+            s_atom_preroll_marker_sent = true;
+            have_chunk = true;
+        } else if (saved && s_atom_preroll_offset < s_wake_preroll_count) {
+            size_t end = s_atom_preroll_marker_sent ? s_wake_preroll_count : s_wake_preroll_boundary;
+            size_t count = end - s_atom_preroll_offset;
+            if (count > TATER_AUDIO_TX_BATCH_FRAMES) count = TATER_AUDIO_TX_BATCH_FRAMES;
+            chunk->samples = count;
+            if (segmented) {
+                for (size_t i = 0; i < count; i++) {
+                    chunk->pcm[i] = *tater_segmented_audio_sample(&s_atom_segmented_preroll, s_atom_preroll_offset + i);
+                }
+            } else {
+                memcpy(chunk->pcm, s_wake_preroll + s_atom_preroll_offset, count * sizeof(int16_t));
+            }
+            s_atom_preroll_offset += count;
+            have_chunk = count != 0;
+        } else if (s_audio_preroll_count) {
+            size_t count = s_audio_preroll_count < TATER_AUDIO_TX_BATCH_FRAMES ? s_audio_preroll_count : TATER_AUDIO_TX_BATCH_FRAMES;
+            for (size_t i = 0; i < count; i++) chunk->pcm[i] = s_audio_preroll[(s_audio_preroll_start + i) % s_audio_preroll_capacity];
+            chunk->samples = count;
+            s_audio_preroll_start = (s_audio_preroll_start + count) % s_audio_preroll_capacity;
+            s_audio_preroll_count -= count;
+            have_chunk = true;
+        } else {
+            clear_audio_preroll_locked();
+        }
+    }
+    xSemaphoreGive(s_send_lock);
+    return have_chunk;
+}
+#endif
+
+static uint32_t audio_tx_pacing_ms(size_t sample_count, size_t queued_chunks)
+{
+    uint32_t audio_ms = ((uint32_t)sample_count * 1000U + (TATER_MIC_SAMPLE_RATE - 1U))
+        / TATER_MIC_SAMPLE_RATE;
+#if TATER_BOARD_ATOM_ECHO
+    // Real-time pacing alone preserves any backlog left by boundary replay.
+    // Recover at up to twice real time, then return to normal pacing near live.
+    if (queued_chunks >= 4) audio_ms = (audio_ms + 1U) / 2U;
+#else
+    (void)queued_chunks;
+#endif
+    return audio_ms;
 }
 
 static void record_audio_send_result(int sent, size_t sample_count, uint32_t elapsed_ms, size_t queue_depth)
@@ -1002,9 +1205,25 @@ static void audio_tx_task(void *arg)
     TickType_t next_send_tick = 0;
 
     while (true) {
-        if (!audio_tx_pop(&chunk, NULL)) {
+        bool from_preroll = false;
+#if TATER_BOARD_ATOM_ECHO
+        if (!s_voice_active && atom_send_wake_audio()) continue;
+        if (s_voice_active && !s_voice_start_pending && s_audio_tx_capacity < 32) atom_audio_tx_resize(32);
+        from_preroll = atom_preroll_pop(&chunk);
+#else
+        bool wake_priority = audio_tx_queue_depth() == 0 && native_wake_stream_service(true);
+#endif
+        if (!from_preroll && !audio_tx_pop(&chunk, NULL)) {
             next_send_tick = 0;
+#if !TATER_BOARD_ATOM_ECHO
+            if (wake_priority || native_wake_stream_service(false)) {
+                vTaskDelay(pdMS_TO_TICKS(wake_priority ? 1 : 5));
+                continue;
+            }
+            xSemaphoreTake(s_audio_tx_has_data, native_wake_stream_pending() ? pdMS_TO_TICKS(50) : portMAX_DELAY);
+#else
             xSemaphoreTake(s_audio_tx_has_data, portMAX_DELAY);
+#endif
             continue;
         }
 
@@ -1026,6 +1245,19 @@ static void audio_tx_task(void *arg)
         if (chunk.samples == 0) {
             continue;
         }
+#if TATER_BOARD_ATOM_ECHO
+        if (from_preroll) {
+            xSemaphoreTake(s_send_lock, portMAX_DELAY);
+            int sent = websocket_ready() && s_voice_active
+                ? send_audio_locked(chunk.pcm, chunk.samples, pdMS_TO_TICKS(1000)) : -1;
+            if (sent != (int)(chunk.samples * sizeof(int16_t))) {
+                clear_audio_preroll_locked();
+                ESP_LOGW(TAG, "Atom pre-roll send failed");
+            }
+            xSemaphoreGive(s_send_lock);
+            continue;
+        }
+#endif
 
         size_t pending_depth = audio_tx_queue_depth();
         if (pending_depth >= TATER_AUDIO_TX_CONGESTED_DEPTH) {
@@ -1047,7 +1279,11 @@ static void audio_tx_task(void *arg)
             if (audio_tx_peek(&next) && next.kind != TATER_AUDIO_TX_PCM) {
                 break;
             }
+#if TATER_BOARD_ATOM_ECHO
+            if (!atom_audio_tx_pop_pcm(&next, TATER_AUDIO_TX_BATCH_FRAMES - chunk.samples, &depth_after)) {
+#else
             if (!audio_tx_pop(&next, &depth_after)) {
+#endif
                 TickType_t elapsed = xTaskGetTickCount() - batch_start;
                 TickType_t max_wait = pdMS_TO_TICKS(TATER_AUDIO_TX_BATCH_WAIT_MS);
                 if (waited_for_batch && elapsed >= max_wait) {
@@ -1080,7 +1316,8 @@ static void audio_tx_task(void *arg)
          * makes esp_websocket_client abort the whole connection on its next
          * write timeout. Pace queued PCM by its sample duration. Live capture
          * remains naturally paced because its next batch is not ready before
-         * this deadline.
+         * this deadline. Atom uses a bounded catch-up rate while its live
+         * queue contains audio accumulated during boundary replay.
          */
         TickType_t now_tick = xTaskGetTickCount();
         if (next_send_tick != 0 && now_tick < next_send_tick) {
@@ -1104,9 +1341,13 @@ static void audio_tx_task(void *arg)
         }
         uint32_t elapsed_ms = (uint32_t)((esp_timer_get_time() - start_us) / 1000);
         record_audio_send_result(sent, chunk.samples, elapsed_ms, depth_after);
+#if !TATER_BOARD_ATOM_ECHO
+        // Live PCM was sent first. Only the small verification slice may
+        // share an active voice turn; trainer frames wait for idle.
+        (void)native_wake_stream_service(true);
+#endif
         if (sent >= (int)(chunk.samples * sizeof(int16_t))) {
-            uint32_t audio_ms = ((uint32_t)chunk.samples * 1000U + (TATER_MIC_SAMPLE_RATE - 1U))
-                / TATER_MIC_SAMPLE_RATE;
+            uint32_t audio_ms = audio_tx_pacing_ms(chunk.samples, audio_tx_queue_depth());
             TickType_t audio_ticks = pdMS_TO_TICKS(audio_ms);
             next_send_tick = send_tick + (audio_ticks > 0 ? audio_ticks : 1);
         } else {
@@ -1136,8 +1377,24 @@ static void audio_tx_task(void *arg)
     }
 }
 
+static void free_segmented_audio(tater_segmented_audio_t *audio)
+{
+    if (!audio) return;
+    for (size_t i = 0; i < TATER_AUDIO_SEGMENT_COUNT; i++) {
+        heap_caps_free(audio->blocks[i]);
+        audio->blocks[i] = NULL;
+    }
+    audio->start = 0;
+}
+
 static void clear_audio_preroll_locked(void)
 {
+#if TATER_BOARD_ATOM_ECHO
+    free_segmented_audio(&s_atom_segmented_preroll);
+    s_atom_preroll_pending = false;
+    s_atom_preroll_offset = 0;
+    s_atom_preroll_marker_sent = false;
+#endif
     s_audio_preroll_start = 0;
     s_audio_preroll_count = 0;
     if (s_wake_preroll) {
@@ -1293,6 +1550,320 @@ static void write_le32(uint8_t *dst, uint32_t value)
     dst[3] = (uint8_t)((value >> 24) & 0xffU);
 }
 
+bool tater_protocol_queue_wake_audio(const tater_wake_audio_request_t *request)
+{
+#if TATER_BOARD_ATOM_ECHO
+    if (!request || !request->request_id || !websocket_ready() || !s_audio_tx_lock
+            || !request->sample_count || request->sample_count > TATER_WAKE_AUDIO_MAX_SAMPLES) return false;
+    bool queued = false;
+    xSemaphoreTake(s_audio_tx_lock, portMAX_DELAY);
+    if (s_wake_audio_count < 2) {
+        s_wake_audio_requests[(s_wake_audio_head + s_wake_audio_count) % 2] = *request;
+        ++s_wake_audio_count;
+        queued = true;
+    }
+    xSemaphoreGive(s_audio_tx_lock);
+    if (queued) xSemaphoreGive(s_audio_tx_has_data);
+    return queued;
+#else
+    (void)request;
+    return false;
+#endif
+}
+
+bool tater_protocol_queue_native_wake_audio(const tater_wake_audio_request_t *request, int16_t *pcm)
+{
+#if !TATER_BOARD_ATOM_ECHO
+    const tater_live_settings_t *settings = tater_live_settings_get();
+    if (!request || !pcm || !request->request_id || !s_audio_tx_lock || !websocket_ready()
+        || !settings->wake_audio_streaming || settings->wake_audio_streaming_version != 2
+        || !request->sample_count || request->sample_count > TATER_WAKE_AUDIO_NATIVE_MAX_SAMPLES
+        || request->verification_samples > request->sample_count || request->verification_samples > 32000
+        || !!request->verification_samples != !!(request->flags & TATER_WAKE_AUDIO_VERIFY)
+        || request->flags & ~15U || !(request->flags & 14U)
+        || ((request->flags & TATER_WAKE_AUDIO_CAPTURE_WAKE) && (request->flags & TATER_WAKE_AUDIO_CAPTURE_CLOSE))
+        || ((request->flags & TATER_WAKE_AUDIO_ENFORCE) && !(request->flags & TATER_WAKE_AUDIO_VERIFY))
+        || (!(request->flags & (TATER_WAKE_AUDIO_CAPTURE_WAKE | TATER_WAKE_AUDIO_CAPTURE_CLOSE))
+            && request->sample_count != request->verification_samples)) return false;
+    bool queued = false;
+    xSemaphoreTake(s_audio_tx_lock, portMAX_DELAY);
+    for (size_t i = 0; i < 2; ++i) if (!s_native_wake_jobs[i].pcm) {
+        s_native_wake_jobs[i] = (native_wake_job_t){
+            .request = *request, .pcm = pcm, .epoch = s_native_wake_epoch,
+            .queued_us = esp_timer_get_time(),
+        };
+        queued = true;
+        break;
+    }
+    xSemaphoreGive(s_audio_tx_lock);
+    if (queued) xSemaphoreGive(s_audio_tx_has_data);
+    return queued;
+#else
+    (void)request; (void)pcm;
+    return false;
+#endif
+}
+
+#if !TATER_BOARD_ATOM_ECHO
+static bool native_wake_stream_pending(void)
+{
+    if (!s_audio_tx_lock) return false;
+    xSemaphoreTake(s_audio_tx_lock, portMAX_DELAY);
+    bool pending = s_native_wake_jobs[0].pcm || s_native_wake_jobs[1].pcm;
+    xSemaphoreGive(s_audio_tx_lock);
+    return pending;
+}
+
+static void native_wake_stream_invalidate(void)
+{
+    if (!s_audio_tx_lock) return;
+    xSemaphoreTake(s_audio_tx_lock, portMAX_DELAY);
+    ++s_native_wake_epoch;
+    xSemaphoreGive(s_audio_tx_lock);
+    // Only the TX task releases owned recordings, including on disconnect.
+    xSemaphoreGive(s_audio_tx_has_data);
+}
+
+static size_t native_wake_frame(uint8_t *packet, const native_wake_job_t *job, uint8_t kind)
+{
+    const tater_wake_audio_request_t *r = &job->request;
+    size_t body_size = 0;
+    uint32_t offset = 0;
+    if (kind == TATER_WAKE_AUDIO_BEGIN) {
+        cJSON *meta = cJSON_CreateObject();
+        if (!meta) return 0;
+        cJSON_AddStringToObject(meta, "source_device", s_config.device_name);
+        cJSON_AddStringToObject(meta, "wake_word", r->wake_word);
+        cJSON_AddStringToObject(meta, "detection_profile", r->profile);
+        cJSON_AddStringToObject(meta, "probability_history", r->probability_history);
+        cJSON_AddNumberToObject(meta, "verification_samples", r->verification_samples);
+        cJSON_AddNumberToObject(meta, "max_probability", r->maximum);
+        cJSON_AddNumberToObject(meta, "average_probability", r->average);
+        cJSON_AddNumberToObject(meta, "probability_cutoff", r->cutoff);
+        cJSON_AddNumberToObject(meta, "peak_probability_cutoff", r->peak_cutoff);
+        cJSON_AddNumberToObject(meta, "rise_score", r->rise);
+        cJSON_AddNumberToObject(meta, "active_windows", r->active_windows);
+        cJSON_AddNumberToObject(meta, "min_active_windows", r->minimum_windows);
+        bool printed = cJSON_GetArraySize(meta) == 12
+            && cJSON_PrintPreallocated(meta, (char *)packet + 32, TATER_WAKE_AUDIO_CHUNK_BYTES, false);
+        cJSON_Delete(meta);
+        if (!printed) return 0;
+        body_size = strlen((char *)packet + 32);
+    } else if (kind == TATER_WAKE_AUDIO_DATA) {
+        bool tail = job->verify_sent < r->verification_samples;
+        offset = tail ? r->sample_count - r->verification_samples + job->verify_sent : job->prefix_sent;
+        uint32_t remaining = tail ? r->verification_samples - job->verify_sent
+            : r->sample_count - r->verification_samples - job->prefix_sent;
+        size_t count = remaining < TATER_WAKE_AUDIO_CHUNK_BYTES / 2 ? remaining : TATER_WAKE_AUDIO_CHUNK_BYTES / 2;
+        if (!count) return 0;
+        body_size = count * sizeof(int16_t);
+        memcpy(packet + 32, job->pcm + offset, body_size);
+    }
+    memcpy(packet, "TWA2", 4);
+    packet[4] = 2; packet[5] = kind;
+    packet[6] = r->flags & 0xff; packet[7] = r->flags >> 8;
+    write_le32(packet + 8, r->request_id);
+    write_le32(packet + 12, TATER_MIC_SAMPLE_RATE);
+    write_le32(packet + 16, r->sample_count);
+    write_le32(packet + 20, r->verification_samples);
+    write_le32(packet + 24, offset);
+    write_le32(packet + 28, kind == TATER_WAKE_AUDIO_BEGIN ? body_size : 0);
+    return 32 + body_size;
+}
+
+static void native_wake_stream_finish(size_t index, bool ok, bool skipped)
+{
+    xSemaphoreTake(s_audio_tx_lock, portMAX_DELAY);
+    native_wake_job_t job = s_native_wake_jobs[index];
+    memset(&s_native_wake_jobs[index], 0, sizeof(s_native_wake_jobs[index]));
+    xSemaphoreGive(s_audio_tx_lock);
+    heap_caps_free(job.pcm);
+    if (skipped) tater_wake_engine_capture_cancelled(job.request.request_id);
+    else if (!ok && (job.request.flags & (TATER_WAKE_AUDIO_CAPTURE_WAKE | TATER_WAKE_AUDIO_CAPTURE_CLOSE)))
+        tater_wake_engine_capture_result(job.request.request_id, false, "capture stream failed");
+    // Cancelling optional training after the tail was delivered must never
+    // fail-open an STT decision that is still being computed.
+    if (!ok && job.verify_sent < job.request.verification_samples)
+        tater_wake_engine_wake_audio_sent(job.request.request_id, false);
+}
+
+static bool native_wake_stream_service(bool high_priority_only)
+{
+    const tater_live_settings_t *settings = tater_live_settings_get();
+    int64_t now = esp_timer_get_time();
+    size_t queue_depth = audio_tx_queue_depth();
+    bool idle = tater_wake_engine_capture_idle() && queue_depth == 0;
+    native_wake_job_t job = {0};
+    size_t index = 2;
+    bool cancel = false, skipped = false;
+    xSemaphoreTake(s_audio_tx_lock, portMAX_DELAY);
+    // Always select verification before optional trainer work, even when a
+    // previous recording occupies the other bounded slot.
+    for (unsigned pass = 0; pass < 2 && index == 2; ++pass) for (size_t i = 0; i < 2; ++i) {
+        native_wake_job_t *candidate = &s_native_wake_jobs[i];
+        if (!candidate->pcm) continue;
+        bool verify = candidate->verify_sent < candidate->request.verification_samples;
+        bool enabled = (candidate->request.flags & TATER_WAKE_AUDIO_CAPTURE_WAKE) ? settings->capture_wake_audio : settings->capture_close_misses;
+        bool invalid = candidate->epoch != s_native_wake_epoch || !websocket_ready()
+            || !settings->wake_audio_streaming || settings->wake_audio_streaming_version != 2;
+        bool expired = now - candidate->queued_us >= (verify ? 2000000 : 60000000);
+        bool disabled = !verify && !enabled;
+        if (!idle) candidate->idle_since_us = 0;
+        else if (!candidate->idle_since_us) candidate->idle_since_us = now;
+        if (invalid || expired || disabled) {
+            index = i; cancel = true; skipped = expired || disabled;
+        } else if (verify && pass == 0 && queue_depth < TATER_WAKE_AUDIO_VERIFY_QUEUE_LIMIT) {
+            index = i;
+        } else if (!verify && pass == 1 && !high_priority_only && idle
+                   && now - candidate->idle_since_us >= 2000000) {
+            index = i;
+        }
+        if (index != 2) { job = *candidate; break; }
+    }
+    xSemaphoreGive(s_audio_tx_lock);
+    if (index == 2) return false;
+    uint8_t kind = cancel ? TATER_WAKE_AUDIO_CANCEL : !job.started ? TATER_WAKE_AUDIO_BEGIN
+        : job.verify_sent + job.prefix_sent < job.request.sample_count ? TATER_WAKE_AUDIO_DATA : TATER_WAKE_AUDIO_END;
+    if (cancel && (!job.started || job.epoch != s_native_wake_epoch || !websocket_ready())) {
+        native_wake_stream_finish(index, false, skipped);
+        return true;
+    }
+    // One complete bounded message per turn releases the connection for live
+    // microphone frames. A trainer clip never holds it for a whole recording.
+    uint8_t packet[32 + TATER_WAKE_AUDIO_CHUNK_BYTES];
+    size_t bytes = native_wake_frame(packet, &job, kind);
+    if (!bytes) { native_wake_stream_finish(index, false, false); return true; }
+    if (xSemaphoreTake(s_send_lock, pdMS_TO_TICKS(1)) != pdTRUE) return false;
+    bool ok = websocket_ready() && job.epoch == s_native_wake_epoch
+        && send_websocket_message_locked((const char *)packet, bytes, true,
+            pdMS_TO_TICKS(1000), TATER_WS_TX_FRAGMENT_SIZE) == (int)bytes;
+    xSemaphoreGive(s_send_lock);
+    if (!ok || cancel) {
+        native_wake_stream_finish(index, false, skipped);
+        return true;
+    }
+    bool notified = false, complete = kind == TATER_WAKE_AUDIO_END;
+    xSemaphoreTake(s_audio_tx_lock, portMAX_DELAY);
+    native_wake_job_t *current = &s_native_wake_jobs[index];
+    current->started = true;
+    if (kind == TATER_WAKE_AUDIO_DATA) {
+        bool tail = current->verify_sent < current->request.verification_samples;
+        if (tail) {
+            current->verify_sent += (bytes - 32) / sizeof(int16_t);
+            notified = current->verify_sent == current->request.verification_samples;
+            if (notified && !(current->request.flags & (TATER_WAKE_AUDIO_CAPTURE_WAKE | TATER_WAKE_AUDIO_CAPTURE_CLOSE))) complete = true;
+        } else current->prefix_sent += (bytes - 32) / sizeof(int16_t);
+    }
+    xSemaphoreGive(s_audio_tx_lock);
+    if (notified) tater_wake_engine_wake_audio_sent(job.request.request_id, true);
+    if (complete) native_wake_stream_finish(index, true, false);
+    return true;
+}
+#endif
+
+void tater_protocol_wait_wake_audio(void)
+{
+#if TATER_BOARD_ATOM_ECHO
+    if (!s_audio_tx_lock) return;
+    int64_t deadline = esp_timer_get_time() + 2500000;
+    for (;;) {
+        xSemaphoreTake(s_audio_tx_lock, portMAX_DELAY);
+        bool pending = s_wake_audio_count || s_wake_audio_sending;
+        xSemaphoreGive(s_audio_tx_lock);
+        if (!pending || esp_timer_get_time() >= deadline) break;
+        vTaskDelay(pdMS_TO_TICKS(5));
+    }
+#endif
+}
+
+#if TATER_BOARD_ATOM_ECHO
+static bool atom_stream_wake_audio(const tater_wake_audio_request_t *request)
+{
+    if (!tater_live_settings_get()->wake_audio_streaming) return false;
+    int16_t pcm[320];
+    char metadata[1024];
+    uint8_t header[24] = {'T','W','A','1',1,1,0,0};
+    bool ok = false, opened = false;
+    if (!tater_wake_engine_read_capture_samples(request->start_sample, pcm, 1)
+            || !tater_wake_engine_read_capture_samples(request->start_sample + request->sample_count - 1, pcm, 1)) return false;
+    cJSON *meta = cJSON_CreateObject();
+    if (!meta) return false;
+    cJSON_AddStringToObject(meta, "source_device", s_config.device_name);
+    cJSON_AddStringToObject(meta, "wake_word", request->wake_word);
+    cJSON_AddStringToObject(meta, "detection_profile", request->profile);
+    cJSON_AddStringToObject(meta, "probability_history", request->probability_history);
+    cJSON_AddNumberToObject(meta, "verification_samples", request->verification_samples);
+    cJSON_AddNumberToObject(meta, "max_probability", request->maximum);
+    cJSON_AddNumberToObject(meta, "average_probability", request->average);
+    cJSON_AddNumberToObject(meta, "probability_cutoff", request->cutoff);
+    cJSON_AddNumberToObject(meta, "peak_probability_cutoff", request->peak_cutoff);
+    cJSON_AddNumberToObject(meta, "rise_score", request->rise);
+    cJSON_AddNumberToObject(meta, "active_windows", request->active_windows);
+    cJSON_AddNumberToObject(meta, "min_active_windows", request->minimum_windows);
+    bool printed = cJSON_GetArraySize(meta) == 12 && cJSON_PrintPreallocated(meta, metadata, sizeof(metadata), false);
+    cJSON_Delete(meta);
+    if (!printed) return false;
+    size_t metadata_size = strlen(metadata);
+    header[6] = request->flags & 0xff;
+    header[7] = request->flags >> 8;
+    write_le32(header + 8, request->request_id);
+    write_le32(header + 12, TATER_MIC_SAMPLE_RATE);
+    write_le32(header + 16, request->sample_count);
+    write_le32(header + 20, metadata_size);
+    xSemaphoreTake(s_send_lock, portMAX_DELAY);
+    TickType_t timeout = pdMS_TO_TICKS(1000);
+    if (websocket_ready()
+            && esp_websocket_client_send_bin_partial(s_client, (const char *)header, sizeof(header), timeout) == sizeof(header)) {
+        opened = true;
+        ok = true;
+        for (size_t offset = 0; ok && offset < metadata_size;) {
+            size_t bytes = metadata_size - offset;
+            if (bytes > 640) bytes = 640;
+            ok = esp_websocket_client_send_cont_msg(s_client, metadata + offset, bytes, timeout) == (int)bytes;
+            offset += bytes;
+        }
+        int64_t deadline = esp_timer_get_time() + 1800000;
+        for (size_t offset = 0; ok && offset < request->sample_count;) {
+            size_t samples = request->sample_count - offset;
+            if (samples > 320) samples = 320;
+            ok = esp_timer_get_time() < deadline
+                && tater_wake_engine_read_capture_samples(request->start_sample + offset, pcm, samples);
+            if (ok) ok = esp_websocket_client_send_cont_msg(s_client, (const char *)pcm, samples * 2, timeout) == (int)(samples * 2);
+            offset += samples;
+            // Close-miss uploads run alongside continuous inference. Avoid
+            // bursting the entire clip into the small ESP32 TCP buffers.
+            if (ok && offset < request->sample_count) vTaskDelay(pdMS_TO_TICKS(5));
+        }
+    }
+    // Even an overwritten history window must finish its message cleanly.
+    // Controllers reject truncated clips instead of training on mixed audio.
+    if (opened && esp_websocket_client_send_fin(s_client, timeout) < 0) ok = false;
+    xSemaphoreGive(s_send_lock);
+    return ok;
+}
+
+static bool atom_send_wake_audio(void)
+{
+    tater_wake_audio_request_t request;
+    xSemaphoreTake(s_audio_tx_lock, portMAX_DELAY);
+    if (!s_wake_audio_count) { xSemaphoreGive(s_audio_tx_lock); return false; }
+    request = s_wake_audio_requests[s_wake_audio_head];
+    s_wake_audio_head = (s_wake_audio_head + 1) % 2;
+    --s_wake_audio_count;
+    s_wake_audio_sending = true;
+    xSemaphoreGive(s_audio_tx_lock);
+    bool ok = atom_stream_wake_audio(&request);
+    xSemaphoreTake(s_audio_tx_lock, portMAX_DELAY);
+    s_wake_audio_sending = false;
+    xSemaphoreGive(s_audio_tx_lock);
+    ESP_LOGI(TAG, "wake audio streamed request=%lu samples=%lu flags=%u ok=%d stack_margin=%u",
+        (unsigned long)request.request_id, (unsigned long)request.sample_count, request.flags, ok,
+        (unsigned)uxTaskGetStackHighWaterMark(NULL));
+    tater_wake_engine_wake_audio_sent(request.request_id, ok);
+    return true;
+}
+#endif
+
 static void wake_verify_tx_task(void *arg)
 {
     tater_wake_verify_tx_args_t *request = (tater_wake_verify_tx_args_t *)arg;
@@ -1406,6 +1977,11 @@ static void flush_audio_preroll_locked(void)
         clear_audio_preroll_locked();
         return;
     }
+#if TATER_BOARD_ATOM_ECHO
+    s_atom_preroll_pending = true;
+    xSemaphoreGive(s_audio_tx_has_data);
+    return;
+#endif
 
     if (s_wake_preroll && s_wake_preroll_count > 0 && s_wake_preroll_boundary <= s_wake_preroll_count) {
         bool queued = true;
@@ -2297,12 +2873,25 @@ static void send_hello(void)
     cJSON *caps = cJSON_CreateObject();
     cJSON_AddBoolToObject(caps, "microphone", true);
     cJSON_AddBoolToObject(caps, "speaker", true);
-    cJSON_AddBoolToObject(caps, "led_ring", true);
+    cJSON_AddBoolToObject(caps, "led_ring", !TATER_BOARD_ATOM_ECHO);
+    cJSON_AddBoolToObject(caps, "status_led", true);
     cJSON_AddBoolToObject(caps, "display", TATER_BOARD_S3_BOX);
     cJSON_AddBoolToObject(caps, "buttons", true);
     cJSON_AddBoolToObject(caps, "touch", false);
     cJSON_AddBoolToObject(caps, "line_out", TATER_CAP_LINE_OUT);
     cJSON_AddBoolToObject(caps, "local_wake", true);
+    cJSON_AddBoolToObject(caps, "push_to_talk", TATER_BOARD_ATOM_ECHO);
+    cJSON_AddBoolToObject(caps, "activation_mode_selection", TATER_BOARD_ATOM_ECHO);
+    cJSON_AddBoolToObject(caps, "custom_wake_models", true);
+    cJSON_AddBoolToObject(caps, "wake_audio_capture", true);
+    if (TATER_BOARD_ATOM_ECHO) {
+        cJSON_AddNumberToObject(caps, "wake_audio_streaming_version", 1);
+        cJSON_AddNumberToObject(caps, "wake_audio_min_window_ms", 1500);
+        cJSON_AddNumberToObject(caps, "wake_audio_max_window_ms", 1500);
+    } else {
+        cJSON_AddNumberToObject(caps, "wake_audio_streaming_version", 2);
+        cJSON_AddNumberToObject(caps, "wake_audio_max_window_ms", 3000);
+    }
     cJSON_AddBoolToObject(caps, "wake_boundary", true);
     cJSON_AddNumberToObject(caps, "wake_boundary_version", 1);
     cJSON_AddNumberToObject(caps, "wake_bundle_version", 4);
@@ -2310,13 +2899,13 @@ static void send_hello(void)
     cJSON_AddBoolToObject(caps, "identity_update", true);
     cJSON_AddBoolToObject(caps, "setup_mode", true);
     cJSON_AddBoolToObject(caps, "continued_chat_reopen", true);
-    cJSON_AddBoolToObject(caps, "barge_in", true);
+    cJSON_AddBoolToObject(caps, "barge_in", !TATER_BOARD_ATOM_ECHO);
     cJSON_AddBoolToObject(caps, "wake_during_playback", TATER_CAP_WAKE_DURING_PLAYBACK);
     cJSON_AddBoolToObject(caps, "tool_call_mode", true);
     cJSON_AddBoolToObject(caps, "timers", true);
     cJSON_AddBoolToObject(caps, "ota", true);
     cJSON_AddBoolToObject(caps, "xmos", TATER_CAP_XMOS);
-    cJSON_AddBoolToObject(caps, "aec", true);
+    cJSON_AddBoolToObject(caps, "aec", !TATER_BOARD_ATOM_ECHO);
     cJSON_AddBoolToObject(caps, "ble_advertisements", tater_ble_scanner_supported());
     cJSON_AddNumberToObject(caps, "ble_advertisements_version", 1);
     cJSON_AddBoolToObject(caps, "ble_gatt", tater_ble_scanner_supported());
@@ -2325,14 +2914,14 @@ static void send_hello(void)
     cJSON_AddNumberToObject(caps, "ble_gatt_pairing_version", 1);
     cJSON_AddBoolToObject(caps, "ble_on_demand", tater_ble_scanner_supported());
     cJSON_AddNumberToObject(caps, "ble_on_demand_version", 1);
-    cJSON_AddBoolToObject(caps, "audio_scenes", true);
-    cJSON_AddBoolToObject(caps, "audio_ducking", true);
-    cJSON_AddBoolToObject(caps, "looping_background_audio", true);
-    cJSON_AddBoolToObject(caps, "sendspin_player", true);
+    cJSON_AddBoolToObject(caps, "audio_scenes", TATER_CAP_AUDIO_SCENES);
+    cJSON_AddBoolToObject(caps, "audio_ducking", TATER_CAP_AUDIO_SCENES);
+    cJSON_AddBoolToObject(caps, "looping_background_audio", TATER_CAP_AUDIO_SCENES);
+    cJSON_AddBoolToObject(caps, "sendspin_player", TATER_CAP_SENDSPIN);
     cJSON_AddNumberToObject(caps, "sendspin_version", 1);
-    cJSON_AddBoolToObject(caps, "sendspin_music_visualizer", !TATER_BOARD_S3_BOX);
-    cJSON_AddBoolToObject(caps, "sendspin_color", !TATER_BOARD_S3_BOX);
-    cJSON_AddBoolToObject(caps, "sendspin_output_channel_selection", true);
+    cJSON_AddBoolToObject(caps, "sendspin_music_visualizer", TATER_CAP_SENDSPIN && !TATER_BOARD_S3_BOX);
+    cJSON_AddBoolToObject(caps, "sendspin_color", TATER_CAP_SENDSPIN && !TATER_BOARD_S3_BOX);
+    cJSON_AddBoolToObject(caps, "sendspin_output_channel_selection", TATER_CAP_SENDSPIN);
     cJSON_AddBoolToObject(
         caps,
         "sendspin_output_delay_adjustable",
@@ -2471,6 +3060,12 @@ static void handle_text_message(const char *data, int len)
             }
             xSemaphoreGive(s_send_lock);
         }
+    } else if (strcmp(type, "wake.capture.result") == 0 && cJSON_IsObject(payload)) {
+        const cJSON *id = cJSON_GetObjectItem(payload, "request_id");
+        const cJSON *reason = cJSON_GetObjectItem(payload, "reason");
+        tater_wake_engine_capture_result(cJSON_IsNumber(id) ? (uint32_t)id->valuedouble : 0,
+            json_truthy(cJSON_GetObjectItem(payload, "ok")),
+            cJSON_IsString(reason) ? reason->valuestring : "");
     } else if (strcmp(type, "wake.verify.result") == 0 && cJSON_IsObject(payload)) {
         const cJSON *request_item = cJSON_GetObjectItem(payload, "request_id");
         const cJSON *accepted_item = cJSON_GetObjectItem(payload, "accepted");
@@ -2857,7 +3452,7 @@ static void handle_text_payload(const esp_websocket_event_data_t *data)
         }
         s_rx_text_buffer = (uint8_t *)heap_caps_malloc(
             payload_len + 1,
-            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT
+            (TATER_BOARD_ATOM_ECHO ? MALLOC_CAP_INTERNAL : MALLOC_CAP_SPIRAM) | MALLOC_CAP_8BIT
         );
         if (!s_rx_text_buffer) {
             s_rx_text_buffer = (uint8_t *)heap_caps_malloc(payload_len + 1, MALLOC_CAP_8BIT);
@@ -2931,6 +3526,10 @@ static void websocket_event_handler(void *handler_args, esp_event_base_t base, i
     }
     switch (event_id) {
     case WEBSOCKET_EVENT_CONNECTED:
+        tater_live_settings_reset_wake_audio_streaming();
+#if !TATER_BOARD_ATOM_ECHO
+        native_wake_stream_invalidate();
+#endif
         reset_rx_text_buffer();
         s_connected = true;
         s_hello_acked = false;
@@ -2942,6 +3541,9 @@ static void websocket_event_handler(void *handler_args, esp_event_base_t base, i
         send_hello();
         break;
     case WEBSOCKET_EVENT_DISCONNECTED:
+#if !TATER_BOARD_ATOM_ECHO
+        native_wake_stream_invalidate();
+#endif
         reset_rx_text_buffer();
         remember_websocket_error(data);
         mark_link_down("disconnected");
@@ -3174,6 +3776,10 @@ bool tater_protocol_can_detect_timer_stop(void)
 
 bool tater_protocol_can_start_local_wake(void)
 {
+#if TATER_BOARD_ATOM_ECHO
+    if (s_current_state != TATER_STATE_IDLE && s_current_state != TATER_STATE_DISCONNECTED
+            && s_current_state != TATER_STATE_ERROR) return false;
+#endif
     if (!websocket_ready() || s_voice_active || timer_any_ringing()) {
         return false;
     }
@@ -3219,6 +3825,9 @@ const char *tater_protocol_token(void)
 
 void tater_protocol_send_status(const char *state)
 {
+#if TATER_BOARD_ATOM_ECHO
+    if (s_wake_audio_sending || s_wake_audio_count) return;
+#endif
     if (s_voice_active) {
         int64_t now_us = esp_timer_get_time();
         if (s_status_deferred_log_us == 0 || now_us - s_status_deferred_log_us > 10000000) {
@@ -3257,6 +3866,18 @@ void tater_protocol_send_status(const char *state)
     );
     cJSON_AddBoolToObject(payload, "voice_active", s_voice_active);
     cJSON_AddBoolToObject(payload, "voice_start_pending", s_voice_start_pending);
+#if TATER_BOARD_ATOM_ECHO
+    // A full S3 diagnostic tree exceeds the Atom's idle heap and prevents
+    // heartbeats from being serialized. Report only this board's features.
+    const tater_live_settings_t *settings = tater_live_settings_get();
+    cJSON_AddBoolToObject(payload, "connected", websocket_ready());
+    cJSON_AddStringToObject(payload, "activation_mode", settings->activation_mode);
+    cJSON_AddBoolToObject(payload, "muted", settings->muted);
+    cJSON_AddNumberToObject(payload, "audio_tx_dropped", s_audio_tx_dropped);
+    cJSON_AddNumberToObject(payload, "audio_tx_high_water", s_audio_tx_high_water);
+    cJSON_AddNumberToObject(payload, "audio_tx_capacity", s_audio_tx_capacity);
+    tater_wake_engine_add_status(payload);
+#else
     cJSON *timer = cJSON_CreateObject();
     cJSON *timer_rows = cJSON_CreateArray();
     timer_lock();
@@ -3512,6 +4133,7 @@ void tater_protocol_send_status(const char *state)
         cJSON_AddItemToObject(payload, "power_delivery", power);
     }
 #endif
+#endif
     wifi_ap_record_t ap = {0};
     if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
         cJSON_AddNumberToObject(payload, "wifi_rssi", ap.rssi);
@@ -3525,15 +4147,21 @@ static void start_voice_internal(
     const char *conversation_id,
     const int16_t *wake_preroll,
     size_t wake_preroll_samples,
-    size_t wake_boundary_sample
+    size_t wake_boundary_sample,
+    bool take_preroll_ownership,
+    tater_segmented_audio_t *segmented_preroll
 )
 {
     if (!websocket_ready()) {
+        free_segmented_audio(segmented_preroll);
+        if (take_preroll_ownership) heap_caps_free((void *)wake_preroll);
         ESP_LOGW(TAG, "voice.start ignored: websocket disconnected");
         return;
     }
     const tater_live_settings_t *settings = tater_live_settings_get();
     if (settings && settings->muted) {
+        free_segmented_audio(segmented_preroll);
+        if (take_preroll_ownership) heap_caps_free((void *)wake_preroll);
         ESP_LOGW(TAG, "voice.start ignored: microphones muted");
         tater_protocol_send_log("warn", "Voice start ignored because microphones are muted.");
         tater_protocol_send_status("idle");
@@ -3545,20 +4173,34 @@ static void start_voice_internal(
     clear_audio_preroll_locked();
     audio_tx_clear_queue();
     bool include_wake_boundary = false;
+#if TATER_BOARD_ATOM_ECHO
+    if (segmented_preroll && segmented_preroll->blocks[0]
+            && wake_preroll_samples > 0 && wake_preroll_samples <= TATER_AUDIO_SEGMENT_CAPACITY
+            && wake_boundary_sample <= wake_preroll_samples) {
+        s_atom_segmented_preroll = *segmented_preroll;
+        memset(segmented_preroll, 0, sizeof(*segmented_preroll));
+        s_wake_preroll_count = wake_preroll_samples;
+        s_wake_preroll_boundary = wake_boundary_sample;
+        include_wake_boundary = true;
+    } else
+#endif
     if (wake_preroll && wake_preroll_samples > 0 && wake_boundary_sample <= wake_preroll_samples) {
-        s_wake_preroll = (int16_t *)heap_caps_malloc(
+        s_wake_preroll = take_preroll_ownership ? (int16_t *)wake_preroll : (int16_t *)heap_caps_malloc(
             wake_preroll_samples * sizeof(int16_t),
-            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT
+            (TATER_BOARD_ATOM_ECHO ? MALLOC_CAP_INTERNAL : MALLOC_CAP_SPIRAM) | MALLOC_CAP_8BIT
         );
         if (s_wake_preroll) {
-            memcpy(s_wake_preroll, wake_preroll, wake_preroll_samples * sizeof(int16_t));
+            if (!take_preroll_ownership) memcpy(s_wake_preroll, wake_preroll, wake_preroll_samples * sizeof(int16_t));
             s_wake_preroll_count = wake_preroll_samples;
             s_wake_preroll_boundary = wake_boundary_sample;
             include_wake_boundary = true;
         } else {
             ESP_LOGW(TAG, "wake preroll allocation failed samples=%u", (unsigned)wake_preroll_samples);
         }
+    } else if (take_preroll_ownership) {
+        heap_caps_free((void *)wake_preroll);
     }
+    free_segmented_audio(segmented_preroll);
     s_voice_active = true;
     s_voice_start_pending = true;
     s_voice_continued_reopen = continued_reopen;
@@ -3627,7 +4269,7 @@ static void start_voice_internal(
 
 void tater_protocol_start_voice_with_conversation(const char *wake_word, const char *source, const char *conversation_id)
 {
-    start_voice_internal(wake_word, source, conversation_id, NULL, 0, 0);
+    start_voice_internal(wake_word, source, conversation_id, NULL, 0, 0, false, NULL);
 }
 
 void tater_protocol_start_voice(const char *wake_word, const char *source)
@@ -3643,7 +4285,23 @@ void tater_protocol_start_voice_with_wake_boundary(
     size_t boundary_sample
 )
 {
-    start_voice_internal(wake_word, source, "", preroll, preroll_samples, boundary_sample);
+    start_voice_internal(wake_word, source, "", preroll, preroll_samples, boundary_sample, false, NULL);
+}
+
+void tater_protocol_start_voice_with_wake_boundary_owned(
+    const char *wake_word, const char *source, int16_t *preroll,
+    size_t preroll_samples, size_t boundary_sample
+)
+{
+    start_voice_internal(wake_word, source, "", preroll, preroll_samples, boundary_sample, true, NULL);
+}
+
+void tater_protocol_start_voice_with_segmented_boundary_owned(
+    const char *wake_word, const char *source, tater_segmented_audio_t *preroll,
+    size_t preroll_samples, size_t boundary_sample
+)
+{
+    start_voice_internal(wake_word, source, "", NULL, preroll_samples, boundary_sample, false, preroll);
 }
 
 void tater_protocol_stop_voice(bool abort)

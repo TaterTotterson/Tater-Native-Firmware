@@ -38,7 +38,12 @@ esp_err_t tater_task_cleanup_init(void)
         return ESP_OK;
     }
     StackType_t *stack = heap_caps_malloc(
-        CLEANUP_STACK_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT
+        CLEANUP_STACK_BYTES,
+#if TATER_BOARD_ATOM_ECHO
+        MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT
+#else
+        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT
+#endif
     );
     if (!stack) {
         return ESP_ERR_NO_MEM;

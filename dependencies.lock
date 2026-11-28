@@ -221,6 +221,6 @@ direct_dependencies:
 - espressif/led_strip
 - espressif/mdns
 - sendspin/sendspin-cpp
-manifest_hash: 238adde7149e4ad2636ab2c21cbe17930c4689dbe1ced3e601282e2bc844fd19
+manifest_hash: e3f736b769cee4c6517bca61cb8a6ce8e9d525b347e27d0c1199f630e422b23e
 target: esp32s3
 version: 2.0.0

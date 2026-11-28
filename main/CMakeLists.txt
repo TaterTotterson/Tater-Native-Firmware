@@ -3,6 +3,15 @@ if(CONFIG_TATER_USB_ETHERNET)
     list(APPEND TATER_USB_REQUIRES usb esp_driver_usb_serial_jtag iot_usbh_ecm)
 endif()
 
+idf_build_get_property(TATER_BUILD_TARGET IDF_TARGET)
+if(TATER_BUILD_TARGET STREQUAL "esp32")
+    set(TATER_SENDSPIN_SOURCE "sendspin_disabled.c")
+    set(TATER_SENDSPIN_REQUIRES "")
+else()
+    set(TATER_SENDSPIN_SOURCE "sendspin_player.cpp")
+    set(TATER_SENDSPIN_REQUIRES sendspin-cpp)
+endif()
+
 idf_component_register(
     SRCS
         "app_main.c"
@@ -18,10 +27,13 @@ idf_component_register(
         "boards/respeaker_xvf3800/audio_respeaker_xvf3800.c"
         "boards/respeaker_xvf3800/xvf3800_doa.c"
         "boards/s3_box/audio_s3_box.c"
+        "boards/atom_echo/audio_atom_echo.c"
+        "boards/atom_echo/led_atom_echo.c"
         "boards/s3_box/display_s3_box.c"
         "boards/voice_pe/button_voice_pe.c"
         "boards/voice_pe/led_ring_voice_pe.c"
         "cache_storage.c"
+        "atom_model_store.c"
         "compressed_asset.c"
         "display_clock.c"
         "doa_activity_gate.c"
@@ -39,7 +51,7 @@ idf_component_register(
         "playback_wake_policy.c"
         "provisioning.c"
         "server_url.c"
-        "sendspin_player.cpp"
+        ${TATER_SENDSPIN_SOURCE}
         "task_cleanup.c"
         "tater_config.c"
         "tater_protocol.c"
@@ -73,7 +85,7 @@ idf_component_register(
         mdns
         nvs_flash
         pthread
-        sendspin-cpp
+        ${TATER_SENDSPIN_REQUIRES}
         spiffs
         tflm_microfrontend
 )
@@ -113,14 +125,14 @@ elseif(TATER_NATIVE_BUILD_ENV STREQUAL "sat1")
     endif()
 elseif(TATER_NATIVE_BUILD_ENV STREQUAL "respeaker_xvf3800")
     target_add_binary_data(${COMPONENT_LIB} "boards/respeaker_xvf3800/xmos/xvf3800_i2s_1_0_7.bin.zlib" BINARY)
-elseif(TATER_NATIVE_BUILD_ENV STREQUAL "s3_box")
-    message(STATUS "Building S3 Box target without XMOS firmware payload")
+elseif(TATER_NATIVE_BUILD_ENV STREQUAL "s3_box" OR TATER_NATIVE_BUILD_ENV STREQUAL "atom_echo")
+    message(STATUS "Building ${TATER_NATIVE_BUILD_ENV} without XMOS firmware payload")
 else()
     target_add_binary_data(${COMPONENT_LIB} "boards/voice_pe/xmos/ffva_v1.3.4-vod_upgrade.bin.zlib" BINARY)
     target_add_binary_data(${COMPONENT_LIB} "boards/sat1/xmos/candidates/sat1_xmos_aec4_track.bin.zlib" BINARY)
     target_add_binary_data(${COMPONENT_LIB} "boards/respeaker_xvf3800/xmos/xvf3800_i2s_1_0_7.bin.zlib" BINARY)
 endif()
-if(TATER_NATIVE_BUILD_ENV STREQUAL "respeaker_xvf3800")
+if(TATER_NATIVE_BUILD_ENV STREQUAL "respeaker_xvf3800" OR TATER_NATIVE_BUILD_ENV STREQUAL "atom_echo")
     # The 8 MB ReSpeaker has the same 3 MB OTA slot as the other targets plus
     # an 868 KiB XMOS payload. Keep its standard cue and omit novelty sounds.
     target_add_binary_data(${COMPONENT_LIB} "wake_sounds/wake_word_triggered.wav" BINARY)

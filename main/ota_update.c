@@ -127,6 +127,15 @@ static void ota_run(ota_task_context_t *context)
     tater_ota_family_scan_init(&family_scan);
 
     s_running = true;
+#if TATER_BOARD_ATOM_ECHO
+    // The original ESP32 cannot hold inference and HTTP/flash work at once.
+    // Stop inference before allocating the client or serializing diagnostics.
+    if (!tater_wake_engine_prepare_playback()) {
+        err = ESP_ERR_TIMEOUT;
+        stage = "wake inference drain";
+        goto done;
+    }
+#endif
     tater_protocol_send_ota_status("starting", 0, "OTA starting");
     tater_protocol_send_log("info", "OTA download starting");
     ota_log_heap("starting");
@@ -287,6 +296,9 @@ done:
         tater_protocol_send_ota_status("error", last_progress > 0 ? last_progress : 0, status_msg);
     }
     free(context);
+#if TATER_BOARD_ATOM_ECHO
+    tater_wake_engine_finish_playback();
+#endif
     s_running = false;
     if (err != ESP_OK && failure_callback) {
         failure_callback(err);

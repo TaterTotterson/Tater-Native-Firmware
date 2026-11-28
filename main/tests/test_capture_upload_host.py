@@ -23,7 +23,7 @@ production = "\n\n".join(
     [function(protocol, signature) for signature in (
         "bool tater_protocol_audio_busy(void)", "bool tater_protocol_background_work_allowed(void)")]
     + [function(wake, signature) for signature in (
-        "uint8_t *snapshot_capture_audio(", "bool capture_upload_may_run()",
+        "int16_t &capture_ring_sample(", "uint8_t *snapshot_capture_audio(", "bool capture_upload_may_run()",
         "void free_capture_upload(", "bool requeue_capture_upload(", "void capture_upload_task(",
         "void poll_capture_upload()", "void queue_capture_upload(")]
 )
@@ -44,6 +44,7 @@ PRELUDE = r'''
 #define ESP_LOGW(...) ((void)0)
 #define CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL 4096
 #define configSUPPORT_STATIC_ALLOCATION 1
+#define TATER_BOARD_ATOM_ECHO 0
 constexpr int kAudioSampleRate = 16000;
 constexpr int portMAX_DELAY = 999;
 constexpr unsigned MALLOC_CAP_SPIRAM = 1, MALLOC_CAP_8BIT = 2, MALLOC_CAP_INTERNAL = 4;
@@ -75,10 +76,16 @@ int16_t *s_capture_ring = ring;
 size_t s_capture_ring_start = 47000, s_capture_ring_count = 10000;
 char s_active_wake_word[32] = "hey_tater", s_last_detection_profile[32] = "balanced";
 struct tater_live_settings_t {
+    bool wake_audio_streaming = false;
+    uint8_t wake_audio_streaming_version = 0;
     bool capture_wake_audio = true, capture_close_misses = true;
     char trainer_app_url[128] = "http://trainer";
 } settings;
 const tater_live_settings_t *tater_live_settings_get() { return &settings; }
+std::atomic<uint32_t> s_native_capture_pending_id{0};
+int64_t s_native_capture_deadline_us;
+void tater_wake_engine_capture_result(uint32_t,bool,const char*) { assert(false); }
+template<typename... T> bool queue_native_wake_audio(T...) { assert(false); return false; }
 const char *tater_protocol_device_name() { return "sat1"; }
 void build_capture_upload_url(const char *base, char *out, size_t size) {
     std::snprintf(out, size, "%s/api/upload_captured_audio_raw", base);

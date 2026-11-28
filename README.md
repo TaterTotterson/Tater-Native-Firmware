@@ -53,20 +53,58 @@ For the complete Tater Assistant experience, connect the satellites to
   `sat1` build environment, `satellite1` release key
 - ReSpeaker XVF3800: `respeaker_xvf3800`
 - ESP32-S3-BOX-3 Display: `s3_box`
+- Original M5Stack Atom Echo (ESP32-PICO-D4): experimental `atom_echo`
 
-All targets are ESP32-S3 native firmware images that connect directly to Tater
+The four standard targets are ESP32-S3 native firmware images that connect directly to Tater
 over the native satellite WebSocket protocol. ReSpeaker XVF3800 uses an 8MB
 flash layout; Voice PE, Sat1, and S3 Box use the 16MB layout. Sat1 uses one
 firmware target across all public hardware revisions, with guarded USB-PD
 negotiation and a safe 5V amplifier fallback.
 
+The original **Atom Echo** uses a separate ESP32 image with 4 MB flash and no
+PSRAM. Its reduced profile includes local **Hey Tater**, remote wake bundles,
+automatic use of a matching bundled boundary model, push-to-talk, voice replies, a single status LED, pairing,
+settings, trainer wake/close-miss collection, STT wake verification, basic timers,
+and two 1792 KiB OTA slots. WAV and MP3 playback use
+small buffers. Sendspin, FLAC, layered audio scenes, Bluetooth proxy, USB
+Ethernet and downloaded wake sounds are excluded.
+Remote models stream into a flash cache rather than occupying heap memory.
+The microphone pauses during playback because its PDM clock shares GPIO33
+with the speaker. Playback-time wake detection and barge-in are unavailable.
+
+Build with `platformio run -e atom_echo`. This target is for the original Atom
+Echo, **not Atom EchoS3R**. See [Atom Echo bring-up and controls](main/boards/atom_echo/README.md).
+
+### Shared wake recordings
+
+Voice PE, Satellite1, ReSpeaker XVF3800 and S3 Box advertise wake-audio
+transport version 2. With an updated Tater or Home Assistant bridge controller,
+one immutable recording serves both STT verification and trainer collection.
+The configured verification window (500–2000 ms) is sent first over the existing
+WebSocket. Remaining trainer audio retains the full recording, up to three
+seconds, and waits for two seconds of continuous idle before transfer.
+
+Each chunk is a separate bounded WebSocket message so live microphone audio
+can take priority between chunks. Voice turns, playback, Sendspin, alarms, OTA
+and model downloads pause optional training. An unfinished recording expires
+after 60 seconds. There are two transfer slots so a pending trainer recording
+cannot prevent a new STT check; only one trainer capture is in flight.
+No separate trainer HTTP client or upload task is needed on the device.
+
+The larger boards retain their audio buffers, model workspaces, capture lengths
+and audio features. Old controllers automatically use the original direct
+trainer-upload and verification paths. Atom Echo retains its version 1 transport
+and bounded 1.5-second clips. STT always runs in the controller, with its existing
+Observe, Enforce and fail-open timeout behavior.
+
 ### USB Ethernet and PoE
 
-Voice PE **0.7.0-r1** includes XMOS **1.3.4**, speech-aware direction tracking
-after echo cancellation, expiring playback/listening hints and smoother
-listening LEDs. Satellite1 retains **0.7.0-r4** with XMOS **1.2.0-dev.13**;
-ReSpeaker XVF3800 and ESP32-S3-BOX-3 retain **0.7.0**. Tater compares each
-board's version independently.
+Native firmware **0.8.0** ships the new child/teen/adult Hey Tater model and
+matching boundary model across all native boards. Voice PE and Satellite1 no
+longer use revision suffixes. Voice PE retains XMOS **1.3.4**; Satellite1 retains
+XMOS **1.2.0-dev.13**. The release also includes the experimental original Atom
+Echo target and prioritized wake-audio streaming. See [release highlights](RELEASE_HIGHLIGHTS.md)
+for all changes and device limits.
 
 Native firmware **0.7.0** includes USB Ethernet in all four standard images:
 **SAT1**, **Voice PE**, **ReSpeaker XVF3800**, and **ESP32-S3-BOX-3**.
@@ -587,7 +625,7 @@ or a `native-voicepe-*` tag for Voice PE. The release workflow builds only the
 matching `sat1` or `voicepe` target and carries forward the other boards' published
 versions, URLs and checksums into the combined manifest. Other `native-*` tags
 build all boards. A tag push publishes the GitHub release and updates `latest`.
-The normal `sat1` target in 0.7.0-r4 includes XMOS 1.2.0-dev.13; capture/bench
+The normal `sat1` target includes XMOS 1.2.0-dev.13; capture/bench
 instrumentation is excluded.
 
 To prepare the same scoped assets locally, download the currently published
@@ -597,7 +635,7 @@ To prepare the same scoped assets locally, download the currently published
 ./scripts/build_native_firmware_manifest.py \
   --board voicepe --skip-build \
   --release-repo TaterTotterson/Tater-Native-Firmware \
-  --release-tag native-voicepe-0.7.0-r1 \
+  --release-tag native-voicepe-0.8.0 \
   --previous-latest /path/to/published/latest.json \
   --previous-manifest /path/to/published/native-satellite1-0.7.0-r4-manifest.json
 ```
@@ -651,3 +689,9 @@ XMOS firmware version.
 This project is licensed under the [GNU Affero General Public License v3.0](LICENSE).
 
 The Tater name and logo are governed by the [Tater Trademark Policy](TRADEMARKS.md).\n
+
+The controller's TWA3 extension also accepts explicit detector-anchored
+verification and trainer ranges from Echo/Linux satellites. Native ESP32-S3
+boards continue to use TWA2 and Atom Echo uses TWA1; they retain their current
+clip lengths and immediate detection snapshots. Tater/bridge updates preserve
+all three wire versions and negotiate each device's supported version.

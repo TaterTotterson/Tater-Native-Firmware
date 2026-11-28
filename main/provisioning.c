@@ -8,6 +8,7 @@
 #include <unistd.h>
 
 #include "board.h"
+#include "native_settings.h"
 #include "esp_check.h"
 #include "esp_event.h"
 #include "esp_http_server.h"
@@ -37,7 +38,7 @@ static const char *HTML_HEAD =
     "main{max-width:760px;margin:0 auto;padding:24px 16px 34px}.shell{border:1px solid rgba(255,192,127,.18);background:linear-gradient(180deg,rgba(255,255,255,.055),rgba(255,255,255,.025)),rgba(14,18,20,.96);border-radius:18px;overflow:hidden;box-shadow:0 20px 70px rgba(0,0,0,.35)}"
     ".top{padding:24px 22px 18px;border-bottom:1px solid rgba(255,255,255,.08);background:linear-gradient(135deg,rgba(255,138,42,.12),rgba(57,212,160,.08))}.brand{display:flex;align-items:center;gap:12px;margin-bottom:14px}.mark{display:grid;place-items:center;width:42px;height:42px;border-radius:12px;background:linear-gradient(135deg,var(--orange),var(--orange2));color:#1a0d03;font-weight:900}.kicker{color:var(--orange2);font-size:12px;font-weight:800;letter-spacing:.08em;text-transform:uppercase}"
     "h1{font-size:28px;line-height:1.1;margin:0 0 8px}p{margin:0;color:var(--muted);line-height:1.45}.body{padding:22px}.status{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;margin-bottom:20px}.chip{border:1px solid rgba(255,255,255,.08);background:rgba(0,0,0,.20);border-radius:12px;padding:11px 12px}.chip b{display:block;font-size:12px;color:var(--muted);font-weight:700}.chip span{display:block;margin-top:4px;color:var(--text);font-weight:750;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}"
-    "form{display:grid;gap:14px}.grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}.field{display:grid;gap:7px}label{color:#dfe6e2;font-weight:750;font-size:13px}input{width:100%;border:1px solid var(--line2);border-radius:12px;background:#0f1416;color:var(--text);padding:13px 12px;font-size:16px;outline:none}input:focus{border-color:var(--orange2);box-shadow:0 0 0 3px rgba(255,138,42,.18)}.hint{color:var(--muted);font-size:12px;line-height:1.35}"
+    "form{display:grid;gap:14px}.grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}.field{display:grid;gap:7px}label{color:#dfe6e2;font-weight:750;font-size:13px}input,select{width:100%;border:1px solid var(--line2);border-radius:12px;background:#0f1416;color:var(--text);padding:13px 12px;font-size:16px;outline:none}input:focus,select:focus{border-color:var(--orange2);box-shadow:0 0 0 3px rgba(255,138,42,.18)}.hint{color:var(--muted);font-size:12px;line-height:1.35}"
     "button{width:100%;border:0;border-radius:12px;background:linear-gradient(135deg,var(--orange),var(--orange2));color:#1d0e03;font-weight:900;padding:14px;font-size:16px;margin-top:4px}.foot{margin-top:16px;padding:14px;border:1px solid rgba(57,212,160,.18);background:rgba(57,212,160,.075);border-radius:12px;color:#c9f5e6;font-size:13px;line-height:1.4}.err{color:var(--red)}"
     "@media(max-width:640px){main{padding:10px}.shell{border-radius:0;border-left:0;border-right:0}.top,.body{padding:20px 16px}.grid{grid-template-columns:1fr}h1{font-size:25px}}"
     "</style></head><body><main><section class=shell>";
@@ -187,6 +188,21 @@ static void start_dns_server(void)
 
 static esp_err_t root_get_handler(httpd_req_t *req)
 {
+    char voice_controls[1300] = "";
+#if TATER_BOARD_ATOM_ECHO
+    const tater_live_settings_t *voice = tater_live_settings_get();
+    snprintf(voice_controls, sizeof(voice_controls),
+        "<div class=field><label for=activation_mode>Voice Activation</label>"
+        "<select id=activation_mode name=activation_mode>"
+        "<option value=both %s>Wake word and push-to-talk</option>"
+        "<option value=wake_word %s>Wake word</option>"
+        "<option value=push_to_talk %s>Push-to-talk</option></select>"
+        "<div class=hint>Hold the button to speak, then release to send.</div></div>"
+        "<div class=hint>The matching boundary model is used automatically when included in the wake bundle.</div>",
+        strcmp(voice->activation_mode, "both") == 0 ? "selected" : "",
+        strcmp(voice->activation_mode, "wake_word") == 0 ? "selected" : "",
+        strcmp(voice->activation_mode, "push_to_talk") == 0 ? "selected" : "");
+#endif
     char server[TATER_CFG_SERVER_URL_LEN * 2];
     char ssid[TATER_CFG_WIFI_SSID_LEN * 2];
     char name[TATER_CFG_DEVICE_NAME_LEN * 2];
@@ -227,7 +243,7 @@ static esp_err_t root_get_handler(httpd_req_t *req)
         "<div class=grid><div class=field><label for=token>Pairing Code / Token</label><input id=token name=token value=\"\" autocapitalize=none autocomplete=one-time-code placeholder=\"123 456\" required><div class=hint>Open Tater Satellites, tap Add Satellite, then enter the code shown there.</div></div>"
         "<div class=field><label for=room>Room</label><input id=room name=room value=\"%s\" placeholder=\"Kitchen\"><div class=hint>Shown in Tater for routing and intercom.</div></div></div>"
         "<div class=field><label for=name>Device Name</label><input id=name name=name value=\"%s\" placeholder=\"%s\"><div class=hint>Friendly name shown in Tater.</div></div>"
-        "<button type=submit>Save And Reboot</button>"
+        "%s<button type=submit>Save And Reboot</button>"
         "<div class=foot>After saving, this setup network will disappear. Reconnect your phone or computer to your normal Wi-Fi, then open Tater to confirm the satellite is connected.</div>"
         "</form></div></section></main></body></html>",
         HTML_HEAD,
@@ -240,7 +256,8 @@ static esp_err_t root_get_handler(httpd_req_t *req)
         server,
         room,
         name,
-        TATER_DEFAULT_DEVICE_NAME
+        TATER_DEFAULT_DEVICE_NAME,
+        voice_controls
     );
     httpd_resp_set_type(req, "text/html");
     esp_err_t err = httpd_resp_send(req, page, HTTPD_RESP_USE_STRLEN);
@@ -293,6 +310,16 @@ static void set_field(tater_config_t *cfg, const char *key, const char *value)
     } else if (strcmp(key, "room") == 0) {
         strlcpy(cfg->room, value, sizeof(cfg->room));
     }
+#if TATER_BOARD_ATOM_ECHO
+    else if (strcmp(key, "activation_mode") == 0) {
+        cJSON *settings = cJSON_CreateObject();
+        if (settings) {
+            cJSON_AddStringToObject(settings, key, value);
+            tater_live_settings_apply_json(settings);
+            cJSON_Delete(settings);
+        }
+    }
+#endif
 }
 
 static void parse_form(char *body, tater_config_t *cfg)

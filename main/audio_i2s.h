@@ -87,6 +87,9 @@ typedef struct {
 } tater_audio_output_status_t;
 
 esp_err_t tater_audio_i2s_init(void);
+/* Original Atom Echo: release DMA while rebuilding its large wake buffers. */
+esp_err_t tater_audio_atom_suspend_microphone(void);
+esp_err_t tater_audio_atom_resume_microphone(void);
 void tater_audio_i2s_start_task(void);
 esp_err_t tater_audio_speaker_begin(void);
 esp_err_t tater_audio_write_speaker_frames(const int16_t *stereo_frames, size_t frame_count);

@@ -58,7 +58,14 @@ struct tater_live_settings_t {
     char wake_verifier_mode[16];
     uint16_t wake_verifier_window_ms;
     uint16_t wake_verifier_timeout_ms;
+    bool wake_audio_streaming = false;
+    uint8_t wake_audio_streaming_version = 0;
 };
+float s_last_score, s_last_average, s_last_probability_threshold, s_last_peak_threshold, s_last_rise_score;
+uint8_t s_last_active_window_count, s_last_min_active_windows;
+char s_last_detection_profile[32];
+void format_probability_history(char*,size_t) { assert(false); }
+template<typename... T> bool queue_native_wake_audio(T...) { assert(false); return false; }
 int starts = 0;
 int resets = 0;
 int uploads = 0;

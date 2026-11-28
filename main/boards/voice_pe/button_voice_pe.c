@@ -24,7 +24,7 @@ static const char *TAG = "tater_button";
 
 #define BUTTON_POLL_MS 20
 #define BUTTON_DEBOUNCE_TICKS 3
-#define INTERCOM_START_TICKS (600 / BUTTON_POLL_MS)
+#define INTERCOM_START_TICKS ((TATER_BOARD_ATOM_ECHO ? 100 : 600) / BUTTON_POLL_MS)
 #define SETUP_RESET_CLICK_COUNT 5
 #define SETUP_RESET_CLICK_WINDOW_TICKS (3000 / BUTTON_POLL_MS)
 #define SETUP_RESET_ARMED_TICKS (5000 / BUTTON_POLL_MS)
@@ -567,7 +567,7 @@ esp_err_t tater_button_init(void)
     gpio_config_t cfg = {
         .pin_bit_mask = 1ULL << TATER_CENTER_BUTTON,
         .mode = GPIO_MODE_INPUT,
-        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .pull_up_en = TATER_BOARD_ATOM_ECHO ? GPIO_PULLUP_DISABLE : GPIO_PULLUP_ENABLE,
         .pull_down_en = GPIO_PULLDOWN_DISABLE,
         .intr_type = GPIO_INTR_DISABLE,
     };
@@ -792,14 +792,16 @@ static void button_task(void *arg)
                 if (setup_hold_ticks >= SETUP_RESET_HOLD_TICKS) {
                     enter_setup_mode("button gesture", true);
                 }
-            } else if (!button_consumed_for_press && !intercom_started_for_press && press_ticks >= INTERCOM_START_TICKS) {
+            } else if (!button_consumed_for_press && !intercom_started_for_press && press_ticks >= INTERCOM_START_TICKS
+                       && (!TATER_BOARD_ATOM_ECHO || tater_live_settings_push_to_talk_enabled())) {
                 if (tater_ota_is_running()) {
                     ESP_LOGW(TAG, "button ignored during OTA");
                     button_consumed_for_press = true;
                 } else {
                     ESP_LOGI(TAG, "center button hold: intercom voice.start");
                     tater_leds_clear_setup_reset_feedback();
-                    tater_protocol_start_voice(BUTTON_INTERCOM_WAKE_WORD, "center_button_hold");
+                    tater_protocol_start_voice(TATER_BOARD_ATOM_ECHO ? "" : BUTTON_INTERCOM_WAKE_WORD,
+                                               TATER_BOARD_ATOM_ECHO ? "push_to_talk" : "center_button_hold");
                     intercom_started_for_press = true;
                     setup_click_count = 0;
                     setup_click_window_ticks = 0;
