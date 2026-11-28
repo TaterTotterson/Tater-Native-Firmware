@@ -99,7 +99,7 @@ Observe, Enforce and fail-open timeout behavior.
 
 ### USB Ethernet and PoE
 
-Native firmware **0.8.0** ships the new child/teen/adult Hey Tater model and
+Native firmware **0.8.1** ships the new child/teen/adult Hey Tater model and
 matching boundary model across all native boards. Voice PE and Satellite1 no
 longer use revision suffixes. Voice PE retains XMOS **1.3.4**; Satellite1 retains
 XMOS **1.2.0-dev.13**. The release also includes the experimental original Atom
@@ -635,7 +635,7 @@ To prepare the same scoped assets locally, download the currently published
 ./scripts/build_native_firmware_manifest.py \
   --board voicepe --skip-build \
   --release-repo TaterTotterson/Tater-Native-Firmware \
-  --release-tag native-voicepe-0.8.0 \
+  --release-tag native-voicepe-0.8.1 \
   --previous-latest /path/to/published/latest.json \
   --previous-manifest /path/to/published/native-satellite1-0.7.0-r4-manifest.json
 ```

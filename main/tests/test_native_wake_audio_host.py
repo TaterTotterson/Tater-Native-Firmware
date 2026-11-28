@@ -129,7 +129,7 @@ production='\n'.join(extract(s) for s in ('static void write_le32(',
  'bool tater_protocol_queue_native_wake_audio(', 'static bool native_wake_stream_pending(void)\n{',
  'static void native_wake_stream_invalidate(void)\n{','static size_t native_wake_frame(',
  'static void native_wake_stream_finish(', 'static bool native_wake_stream_service(bool high_priority_only)\n{'))
-idf=Path.home()/'.platformio/packages/framework-espidf/components/json/cJSON'
+idf=Path(os.environ.get("IDF_PATH", Path.home()/'.platformio/packages/framework-espidf'))/'components/json/cJSON'
 with tempfile.TemporaryDirectory(prefix='tater-native-wake-audio-') as directory:
  root=Path(directory);src=root/'test.c';obj=root/'json.o';exe=root/'test'
  src.write_text(PRELUDE+declarations+production+TESTS)

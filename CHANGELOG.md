@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.1
+
+- Publish the complete five-board 0.8.0 firmware update as 0.8.1 after correcting the Linux host regression checks; the refreshed Hey Tater models and all runtime changes below are included.
+- Fix misleading indentation in the flash-store test fixture while retaining strict GCC warnings.
+- Honor `IDF_PATH` in the Atom and shared wake-audio/recording test harnesses so release checks use the SDK installed by CI.
+
 ## 0.8.0
 
 - **Native firmware 0.8.0** rebuilds Voice PE, Satellite1, ReSpeaker XVF3800, ESP32-S3-BOX-3 and the experimental original M5Stack Atom Echo. Voice PE and Satellite1 now use plain 0.8.0 board versions, without revision suffixes.

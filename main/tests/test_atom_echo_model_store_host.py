@@ -82,7 +82,10 @@ int esp_partition_mmap(const esp_partition_t *p,size_t offset,size_t size,int me
 }
 void esp_partition_munmap(unsigned handle) { assert(handle==7); ++unmapped; }
 uint32_t esp_rom_crc32_le(uint32_t value,const uint8_t *data,size_t size) {
-    for(size_t i=0;i<size;i++) value=(value*33)^data[i]; return value;
+    for(size_t i=0;i<size;i++) {
+        value=(value*33)^data[i];
+    }
+    return value;
 }
 int esp_crt_bundle_attach(void *p) { (void)p; return 0; }
 void *esp_http_client_init(const esp_http_client_config_t *cfg) {

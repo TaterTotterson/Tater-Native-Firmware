@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Run the production streaming transport without any large PCM allocation."""
 from pathlib import Path
+import os
 import shutil
 import subprocess
 import tempfile
 
 MAIN = Path(__file__).resolve().parents[1]
 source = (MAIN / "tater_protocol.c").read_text()
-idf = Path.home() / ".platformio/packages/framework-espidf/components/json/cJSON"
+idf = Path(os.environ.get("IDF_PATH", Path.home() / ".platformio/packages/framework-espidf")) / "components/json/cJSON"
 
 def extract(signature):
     start = source.index(signature)

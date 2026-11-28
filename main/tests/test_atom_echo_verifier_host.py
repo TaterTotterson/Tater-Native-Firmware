@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise Atom's shared capture/verification request and enforcement state."""
 from pathlib import Path
+import os
 import shutil
 import subprocess
 import tempfile
@@ -91,7 +92,7 @@ production="\n".join(extract(s) for s in (
 with tempfile.TemporaryDirectory(prefix="tater-atom-verifier-") as directory:
  root=Path(directory);file=root/"test.cpp";binary=root/"test"
  file.write_text(PRELUDE+production+TESTS)
- cjson=Path.home()/".platformio/packages/framework-espidf/components/json/cJSON"
+ cjson=Path(os.environ.get("IDF_PATH", Path.home()/".platformio/packages/framework-espidf"))/"components/json/cJSON"
  subprocess.run([shutil.which("c++") or "c++","-std=c++17","-Wall","-Wextra","-Werror",
   "-fsanitize=address,undefined","-I",str(MAIN),"-I",str(cjson),str(file),"-o",str(binary)],check=True)
  subprocess.run([str(binary)],check=True)
