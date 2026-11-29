@@ -3893,6 +3893,19 @@ void tater_protocol_send_status(const char *state)
         "min_internal_heap",
         heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)
     );
+#if TATER_BOARD_S3_BOX
+    tater_s3_box_mic_status_t mic_status;
+    if (tater_audio_s3_box_mic_status_snapshot(&mic_status)) {
+        cJSON *mic = cJSON_CreateObject();
+        cJSON_AddBoolToObject(mic, "hardware_muted", mic_status.hardware_muted);
+        cJSON_AddBoolToObject(mic, "codec_ready", mic_status.codec_ready);
+        cJSON_AddNumberToObject(mic, "recovery_attempts", mic_status.recovery_attempts);
+        cJSON_AddNumberToObject(mic, "recoveries", mic_status.recoveries);
+        cJSON_AddNumberToObject(mic, "recovery_failures", mic_status.recovery_failures);
+        cJSON_AddStringToObject(mic, "last_error", esp_err_to_name(mic_status.last_error));
+        cJSON_AddItemToObject(payload, "microphone", mic);
+    }
+#endif
     cJSON_AddBoolToObject(payload, "voice_active", s_voice_active);
     cJSON_AddBoolToObject(payload, "voice_start_pending", s_voice_start_pending);
 #if TATER_BOARD_ATOM_ECHO
@@ -4188,7 +4201,11 @@ static void start_voice_internal(
         return;
     }
     const tater_live_settings_t *settings = tater_live_settings_get();
-    if (settings && settings->muted) {
+    bool microphones_muted = settings && settings->muted;
+#if TATER_BOARD_S3_BOX
+    microphones_muted = microphones_muted || tater_audio_s3_box_mic_muted();
+#endif
+    if (microphones_muted) {
         free_segmented_audio(segmented_preroll);
         if (take_preroll_ownership) heap_caps_free((void *)wake_preroll);
         ESP_LOGW(TAG, "voice.start ignored: microphones muted");

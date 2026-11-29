@@ -1,5 +1,5 @@
-- **S3 Box 0.8.5-rev1** adds hold-to-broadcast on the red Home touch circle on the front.
-- Hold Home for about 0.6 seconds, speak while holding, then release to send the intercom broadcast through Tater or the Home Assistant bridge. Ordinary screen touches do not start a broadcast.
-- Use the existing I2C bus and button task for GT911 and TT21100 Home input. Ignore a key held at startup; cancel recording safely after a touch read failure and require release before another broadcast.
-- Add touch-reader and button-gesture regression coverage. A real S3 Box broadcast was tested successfully with the other satellites.
-- Update only S3 Box. Voice PE, Satellite1, ReSpeaker XVF3800, and original Atom Echo retain their existing 0.8.5 versions and published binaries. No Tater or bridge update is required for this feature.
+- **S3 Box 0.8.5-rev2** restores the microphone after using the physical mute button. Reinitialize the ES7210 when microphone power returns, then discard settling frames and restart wake features.
+- Allow boot while the hardware microphone is muted. Recover persistent digital-zero audio or read stalls with bounded retries; the physical mute signal prevents recovery and new voice or broadcast sessions while muted.
+- Add microphone readiness, hardware mute and recovery diagnostics. Retain the Home touch hold-to-broadcast controls from rev1.
+- Validate on a physical S3 Box: mute/unmute followed by wake and Home-button broadcast worked. Telemetry reported one successful recovery and zero failures. Boot-muted and failure/retry paths are covered by host tests.
+- Update only S3 Box. Preserve the other four boards' existing 0.8.5 versions, published artifact URLs and SHA-256 values. No Tater or bridge update is required.

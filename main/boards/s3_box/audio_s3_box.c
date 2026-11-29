@@ -24,6 +24,8 @@
 
 #if TATER_BOARD_S3_BOX
 
+#include "s3_box_mic_recovery.h"
+
 static const char *TAG = "tater_audio_s3_box";
 
 #define TATER_I2C_PORT I2C_NUM_0
@@ -91,6 +93,39 @@ static const char *TAG = "tater_audio_s3_box";
 #define ES8311_REG31_DAC 0x31
 #define ES8311_REG32_DAC 0x32
 #define ES8311_REG37_DAC 0x37
+
+static s3_box_mic_recovery_t s_mic_recovery;
+static tater_s3_box_mic_status_t s_mic_status;
+static esp_err_t s_mic_last_error = ESP_OK;
+static portMUX_TYPE s_mic_status_lock = portMUX_INITIALIZER_UNLOCKED;
+
+static void publish_mic_status(esp_err_t last_error)
+{
+    portENTER_CRITICAL(&s_mic_status_lock);
+    s_mic_status = (tater_s3_box_mic_status_t){
+        .hardware_muted = s_mic_recovery.hardware_muted,
+        .codec_ready = s_mic_recovery.codec_ready,
+        .recovery_attempts = s_mic_recovery.attempts,
+        .recoveries = s_mic_recovery.recoveries,
+        .recovery_failures = s_mic_recovery.failures,
+        .last_error = last_error,
+    };
+    portEXIT_CRITICAL(&s_mic_status_lock);
+}
+
+bool tater_audio_s3_box_mic_muted(void)
+{
+    return gpio_get_level(TATER_MIC_MUTE_STATUS) == 0;
+}
+
+bool tater_audio_s3_box_mic_status_snapshot(tater_s3_box_mic_status_t *out)
+{
+    if (!out) return false;
+    portENTER_CRITICAL(&s_mic_status_lock);
+    *out = s_mic_status;
+    portEXIT_CRITICAL(&s_mic_status_lock);
+    return true;
+}
 
 static i2s_chan_handle_t s_rx_chan;
 static i2s_chan_handle_t s_tx_chan;
@@ -391,7 +426,24 @@ esp_err_t tater_audio_i2s_init(void)
     ESP_RETURN_ON_ERROR(i2c_init(), TAG, "i2c init failed");
     ESP_RETURN_ON_ERROR(speaker_amp_init(), TAG, "speaker amp init failed");
     ESP_RETURN_ON_ERROR(i2s_init_duplex(), TAG, "i2s init failed");
-    ESP_RETURN_ON_ERROR(es7210_init(), TAG, "es7210 init failed");
+    const gpio_config_t mute_cfg = {
+        .pin_bit_mask = 1ULL << TATER_MIC_MUTE_STATUS,
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    ESP_RETURN_ON_ERROR(gpio_config(&mute_cfg), TAG, "microphone mute input failed");
+    bool hardware_muted = gpio_get_level(TATER_MIC_MUTE_STATUS) == 0;
+    esp_err_t mic_err = hardware_muted ? ESP_OK : es7210_init();
+    s3_box_mic_recovery_init(&s_mic_recovery, hardware_muted, !hardware_muted && mic_err == ESP_OK);
+    s_mic_last_error = mic_err;
+    publish_mic_status(mic_err);
+    if (hardware_muted) {
+        ESP_LOGI(TAG, "hardware microphone mute active; waiting for ADC power");
+    } else if (mic_err != ESP_OK) {
+        ESP_LOGW(TAG, "microphone init deferred for recovery: %s", esp_err_to_name(mic_err));
+    }
     ESP_RETURN_ON_ERROR(es8311_init(), TAG, "es8311 init failed");
     tater_audio_aec_init();
     return ESP_OK;
@@ -525,6 +577,44 @@ static void update_speaker_audio_level(const int16_t *stereo_frames, size_t fram
     portEXIT_CRITICAL(&s_speaker_level_lock);
 }
 
+static s3_box_mic_action_t microphone_step(void)
+{
+    bool was_muted = s_mic_recovery.hardware_muted;
+    bool muted = gpio_get_level(TATER_MIC_MUTE_STATUS) == 0;
+    uint64_t now_ms = (uint64_t)(esp_timer_get_time() / 1000);
+    s3_box_mic_action_t action = s3_box_mic_recovery_step(&s_mic_recovery, muted, now_ms);
+    if (muted != was_muted) {
+        const char *message = muted ? "S3 Box hardware microphone muted" : "S3 Box hardware microphone unmuted; restoring ADC";
+        ESP_LOGI(TAG, "%s", message);
+        tater_protocol_send_log("info", message);
+        if (muted && tater_protocol_voice_active()) tater_protocol_stop_voice(true);
+    }
+    esp_err_t error = ESP_OK;
+    if (action == S3_BOX_MIC_REINITIALIZE) {
+        ESP_LOGW(TAG, "restoring ES7210 microphone after mute, read stall, or digital silence");
+        error = es7210_init();
+        if (error == ESP_OK) {
+            // RX is owned by this task. Flush stale DMA without stopping the
+            // shared TX clocks or interrupting the speaker/Sendspin session.
+            error = i2s_channel_disable(s_rx_chan);
+            if (error == ESP_ERR_INVALID_STATE) error = ESP_OK;
+            if (error == ESP_OK) error = i2s_channel_enable(s_rx_chan);
+        }
+        s_mic_last_error = error;
+        s3_box_mic_recovery_result(&s_mic_recovery, error == ESP_OK,
+                                  (uint64_t)(esp_timer_get_time() / 1000));
+        if (error == ESP_OK) {
+            tater_wake_engine_reset(); // Discard wake features spanning the microphone power gap.
+            tater_protocol_send_log("info", "S3 Box microphone ADC restored; discarding settling frames");
+        } else {
+            ESP_LOGW(TAG, "microphone restore failed: %s; retrying after cooldown", esp_err_to_name(error));
+        }
+        action = S3_BOX_MIC_WAIT;
+    }
+    publish_mic_status(s_mic_last_error);
+    return action;
+}
+
 static void audio_task(void *arg)
 {
     (void)arg;
@@ -558,10 +648,16 @@ static void audio_task(void *arg)
         last_active = active;
 
         speaker_keepalive_silence();
+        s3_box_mic_action_t mic_action = microphone_step();
 
         size_t bytes_read = 0;
         esp_err_t err = i2s_channel_read(s_rx_chan, rx, sizeof(rx), &bytes_read, pdMS_TO_TICKS(100));
         if (err != ESP_OK || bytes_read == 0) {
+            if (mic_action == S3_BOX_MIC_STREAM) {
+                s3_box_mic_recovery_note_frame(&s_mic_recovery, false, (uint64_t)(esp_timer_get_time() / 1000));
+                s_mic_last_error = err;
+                publish_mic_status(err);
+            }
             if (active && (++active_read_errors % 10) == 0) {
                 ESP_LOGW(TAG, "s3 box mic i2s read waiting err=%s bytes=%u", esp_err_to_name(err), (unsigned)bytes_read);
             } else if (!active) {
@@ -582,6 +678,23 @@ static void audio_task(void *arg)
             continue;
         }
 
+        if (gpio_get_level(TATER_MIC_MUTE_STATUS) == 0) {
+            microphone_step(); // Hardware may have muted during the blocking read.
+            continue;
+        }
+        if (mic_action != S3_BOX_MIC_STREAM) continue;
+        bool nonzero = false;
+        for (size_t i = 0; i < bytes_read / sizeof(int16_t); ++i) {
+            if (rx[i] != 0) { nonzero = true; break; }
+        }
+        bool was_ready = s_mic_recovery.codec_ready;
+        s3_box_mic_recovery_note_frame(&s_mic_recovery, nonzero, (uint64_t)(esp_timer_get_time() / 1000));
+        if (was_ready && !s_mic_recovery.codec_ready) {
+            tater_protocol_send_log("warn", "S3 Box microphone produced persistent digital silence; restoring ADC");
+            s_mic_last_error = ESP_ERR_INVALID_STATE;
+            publish_mic_status(s_mic_last_error);
+            continue;
+        }
         size_t source_frames = bytes_read / (sizeof(int16_t) * TATER_MIC_SOURCE_CHANNELS);
         if (source_frames > TATER_MIC_SOURCE_CHUNK_FRAMES) {
             source_frames = TATER_MIC_SOURCE_CHUNK_FRAMES;

@@ -1,5 +1,12 @@
 # Changelog
 
+## S3 Box 0.8.5-rev2
+
+- Read the BOX-3 hardware microphone mute signal. Reinitialize its ES7210 after unmute, discard settling frames, and permit boot while the microphone ADC is powered off.
+- Recover from persistent all-zero microphone frames or read stalls with bounded retries. Hardware mute prevents recovery and new voice/broadcast sessions; existing software mute remains independent.
+- Report microphone power/readiness and recovery counters. Retain the rev1 Home touch hold-to-broadcast controls.
+- Verify physical mute/unmute recovery, wake and Home broadcast on the connected BOX-3; telemetry reported one successful recovery and zero failures. Host tests cover boot while muted and failure/retry paths.
+
 ## S3 Box 0.8.5-rev1
 
 - Hold the front red Home touch circle for about 0.6 seconds to record an

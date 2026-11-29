@@ -107,3 +107,15 @@ esp_err_t tater_audio_xvf3800_control_init(void);
 esp_err_t tater_audio_xvf3800_set_led_ring(const uint8_t *rgb, size_t led_count);
 esp_err_t tater_audio_xvf3800_set_mute(bool muted);
 esp_err_t tater_audio_xvf3800_read_mute(bool *muted);
+
+/* BOX-3 microphone diagnostics; called only by the S3-BOX protocol build. */
+typedef struct {
+    bool hardware_muted;
+    bool codec_ready;
+    uint32_t recovery_attempts;
+    uint32_t recoveries;
+    uint32_t recovery_failures;
+    esp_err_t last_error;
+} tater_s3_box_mic_status_t;
+bool tater_audio_s3_box_mic_muted(void);
+bool tater_audio_s3_box_mic_status_snapshot(tater_s3_box_mic_status_t *out);
