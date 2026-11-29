@@ -1229,7 +1229,16 @@ bool write_cache_file_atomic(const char *path, const uint8_t *data, size_t size)
         ESP_LOGW(TAG, "cache open failed path=%s", tmp_path);
         return false;
     }
-    size_t written = std::fwrite(data, 1, size, file);
+    // SPIFFS can reclaim only a bounded number of pages per write. A whole
+    // model can exceed that budget after replacing an older cached model.
+    // Small writes let it reclaim deleted pages without formatting the cache.
+    size_t written = 0;
+    while (written < size) {
+        size_t chunk = std::min(size - written, static_cast<size_t>(4096));
+        size_t count = std::fwrite(data + written, 1, chunk, file);
+        written += count;
+        if (count != chunk) break;
+    }
     bool close_ok = std::fclose(file) == 0;
     if (written != size || !close_ok) {
         std::remove(tmp_path);
@@ -2529,6 +2538,13 @@ bool save_cached_custom_wake_model(const DownloadedWakeModel *model)
     if (!data_ok) {
         ESP_LOGW(TAG, "wake model cache data write failed; formatting cache and retrying");
         if (tater_cache_format() == ESP_OK) {
+            // Formatting also removed the downloaded wake sound. Let the
+            // normal preload poll fetch it again before the next activation.
+            if (s_wake_sound_lock) xSemaphoreTake(s_wake_sound_lock, portMAX_DELAY);
+            s_requested_wake_sound_url[0] = '\0';
+            s_wake_sound_download_retry_after_us = 0;
+            s_wake_sound_download_deferred_for_ota = false;
+            if (s_wake_sound_lock) xSemaphoreGive(s_wake_sound_lock);
             data_ok = write_cache_file_atomic(kWakeModelCacheDataPath, model->data, model->size);
         }
     }

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.8.4
+
+- Write remote wake-model and sound caches in bounded chunks so SPIFFS can
+  reclaim deleted pages while replacing large files instead of needing a format.
+- Reload the selected remote wake sound after model-cache recovery formats the
+  shared cache; the next wake should not lose its acknowledgement sound.
+- Add cache-write, partial-write and sound-recovery regressions. Validate remote
+  wake models, remote sounds and actual trainer captures with BLE enabled on
+  Voice PE and Satellite1. Includes the Bluetooth startup fixes from 0.8.3.
+
 ## 0.8.3
 
 - Fix Bluetooth startup watchdog resets on Voice PE and Satellite1 by preparing

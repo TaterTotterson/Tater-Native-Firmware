@@ -1,6 +1,7 @@
-- **Native firmware 0.8.3** fixes BLE startup boot loops reported on Voice PE and Satellite1 and rebuilds all five Native targets.
+- **Native firmware 0.8.4** fixes BLE startup boot loops reported on Voice PE and Satellite1 and rebuilds all five Native targets.
 - Prepare the Bluetooth controller's internal DMA memory before USB, Wi-Fi and Sendspin. Keep its radio and host disabled until requested, reserve internal Bluetooth stacks for flash/NVS safety, and move ordinary allocations and LED/network-monitor stacks to PSRAM. Retain the audio receive buffers while reducing the Wi-Fi TX reserve.
 - Fix continuous scan startup and advertisement forwarding without a manual discovery session. Continuous BLE stays off by default, with existing global defaults and per-satellite overrides. Voice pauses, manual discovery and active GATT connections are preserved; room presence and movement tracking remain removed.
 - Reject unsafe Bluetooth startup without a retry loop, and add boot heap checkpoints, the full running firmware hash, and scanner lifecycle/memory regression checks.
-- Hardware-tested Voice PE and Satellite1 with repeated BLE on/off cycles, advertisement reception, voice pause/resume, manual discovery expiry/stop, and short audio playback followed by continuous scanning without resets. All five targets build and all 38 host regression scripts pass.
+- Use bounded writes for large remote wake-model/sound caches and preload the selected remote sound again if cache recovery reformats storage.
+- Hardware-tested Voice PE and Satellite1 with repeated BLE on/off cycles, advertisement reception, voice pause/resume, manual discovery expiry/stop, and audio/Sendspin playback. Remote models, sounds and trainer captures were tested together with BLE enabled. All 39 host regression scripts pass.
 - Preserve the current wake models and XMOS firmware. Original Atom Echo retains its reduced no-BLE profile; its OTA hardware validation remains pending.
