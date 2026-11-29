@@ -43,7 +43,7 @@ class ReleasePackagingTest(unittest.TestCase):
         }
         for key, board in self.boards.items():
             board["header"] = self.root / f"{key}.h"
-            revision = "-r4" if key == "satellite1" else "-r1" if key == "voicepe" else ""
+            revision = "-r4" if key == "satellite1" else "-r1" if key == "voicepe" else "-rev1" if key == "s3_box" else ""
             version = f"native-{key}-0.7.0{revision}"
             board["header"].write_text(f'#define TATER_FIRMWARE_VERSION "{version}"\n')
             build = self.root / ".pio" / "build" / board["build_dir"]
@@ -121,6 +121,35 @@ class ReleasePackagingTest(unittest.TestCase):
     def test_public_single_board_requires_previous_index(self):
         with self.assertRaisesRegex(SystemExit, "requires the previous"):
             self.invoke(baseline=False)
+
+    def test_s3_box_revision_keeps_all_other_published_artifacts(self):
+        board = self.boards["s3_box"]
+        build = self.root / ".pio" / "build" / board["build_dir"]
+        version = package.read_version(board)
+        (build / "firmware.bin").write_bytes(version.encode() + b"\0app")
+        (build / "firmware.factory.bin").write_bytes(b"factory")
+        self.assertGreater(package.version_key(version), package.version_key("native-s3-box-0.7.0"))
+        self.assertEqual(self.invoke(board="s3_box"), 0)
+        release = self.root / "release"
+        manifest_path = next(release.glob("*-manifest.json"))
+        manifest = json.loads(manifest_path.read_text())
+        latest = json.loads((release / "latest.json").read_text())
+        self.assertEqual(manifest["updated_boards"], ["s3_box"])
+        self.assertEqual(latest["version"], "native-s3_box-0.7.0-rev1")
+        self.assertEqual(len(list(release.glob("*.bin"))), 2)
+        rows = {row["key"]: row for row in manifest["devices"]}
+        for old in self.old_manifest["devices"]:
+            key = old["key"]
+            if key != "s3_box":
+                self.assertEqual(rows[key], old)
+                self.assertEqual(latest["boards"][key], self.old_latest["boards"][key])
+        self.assertIn(f"/{version}/", rows["s3_box"]["artifacts"]["ota"]["path"])
+        with patch.object(notes, "RELEASE_HIGHLIGHTS_PATH", self.root / "none"), patch.object(sys, "argv", ["notes", str(manifest_path), str(release / "notes.md")]):
+            notes.main()
+        rendered = (release / "notes.md").read_text()
+        self.assertIn("Firmware 0.7.0-rev1", rendered)
+        self.assertIn("Updates only ESP32-S3-BOX-3", rendered)
+        self.assertEqual(rendered.count("| `ota` |"), 1)
 
     def test_local_single_board_remains_supported(self):
         self.assertEqual(self.invoke(public=False, baseline=False), 0)

@@ -2892,7 +2892,7 @@ static void send_hello(void)
     cJSON_AddBoolToObject(caps, "status_led", true);
     cJSON_AddBoolToObject(caps, "display", TATER_BOARD_S3_BOX);
     cJSON_AddBoolToObject(caps, "buttons", true);
-    cJSON_AddBoolToObject(caps, "touch", false);
+    cJSON_AddBoolToObject(caps, "touch", TATER_BOARD_S3_BOX);
     cJSON_AddBoolToObject(caps, "line_out", TATER_CAP_LINE_OUT);
     cJSON_AddBoolToObject(caps, "local_wake", true);
     cJSON_AddBoolToObject(caps, "push_to_talk", TATER_BOARD_ATOM_ECHO);

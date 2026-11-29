@@ -19,6 +19,9 @@
 #include "tater_config.h"
 #include "tater_protocol.h"
 #include "wake_sound_assets.h"
+#if TATER_BOARD_S3_BOX
+#include "boards/s3_box/touch_s3_box.h"
+#endif
 
 static const char *TAG = "tater_button";
 
@@ -608,7 +611,7 @@ esp_err_t tater_button_init(void)
         return err;
     }
 #endif
-    return ESP_OK;
+    return err;
 }
 
 static void enter_setup_mode(const char *source, bool play_sound)
@@ -669,6 +672,19 @@ static void button_task(void *arg)
     bool intercom_started_for_press = false;
     bool setup_hold_candidate = false;
     bool button_consumed_for_press = false;
+#if TATER_BOARD_S3_BOX
+    bool touch_ready = tater_s3_box_touch_init() == ESP_OK;
+    bool touch_blocked = true;
+    bool touch_failed = false;
+    if (touch_ready) {
+        char message[96];
+        snprintf(message, sizeof(message), "S3 Box %s Home touch ready; hold to broadcast",
+                 tater_s3_box_touch_controller());
+        tater_protocol_send_log("info", message);
+    } else {
+        tater_protocol_send_log("warn", "S3 Box touch controller unavailable; Home input disabled.");
+    }
+#endif
 #if TATER_BOARD_SAT1
     bool sat1_extra_buttons_initialized = false;
     int sat1_extra_button_poll_ticks = 0;
@@ -691,6 +707,24 @@ static void button_task(void *arg)
         bool raw_pressed = false;
 #if TATER_HAS_CENTER_BUTTON
         raw_pressed = gpio_get_level(TATER_CENTER_BUTTON) == 0;
+#elif TATER_BOARD_S3_BOX
+        if (touch_ready) {
+            bool pressed = false;
+            if (tater_s3_box_touch_read_home(&pressed) != ESP_OK) {
+                if (!touch_failed)
+                    tater_protocol_send_log("warn", "S3 Box touch read failed; cancelling Home input.");
+                touch_failed = true;
+                touch_blocked = true;
+                if (intercom_started_for_press && tater_protocol_voice_active())
+                    tater_protocol_stop_voice(true);
+                intercom_started_for_press = false;
+                if (stable_pressed) button_consumed_for_press = true;
+            } else {
+                touch_failed = false;
+                if (!pressed) touch_blocked = false;
+                raw_pressed = pressed && !touch_blocked;
+            }
+        }
 #endif
         if (raw_pressed == last_raw_pressed) {
             stable_count++;
@@ -700,12 +734,16 @@ static void button_task(void *arg)
 
         if (stable_count == BUTTON_DEBOUNCE_TICKS && raw_pressed != stable_pressed) {
             stable_pressed = raw_pressed;
+#if TATER_BOARD_S3_BOX
+            tater_protocol_send_log("info", stable_pressed ?
+                "S3 Box Home touch pressed" : "S3 Box Home touch released");
+#endif
             if (stable_pressed) {
                 press_ticks = 0;
                 setup_hold_ticks = 0;
                 intercom_started_for_press = false;
                 button_consumed_for_press = false;
-                setup_hold_candidate = setup_click_count >= SETUP_RESET_CLICK_COUNT && setup_armed_ticks > 0;
+                setup_hold_candidate = !TATER_BOARD_S3_BOX && setup_click_count >= SETUP_RESET_CLICK_COUNT && setup_armed_ticks > 0;
                 if (tater_protocol_timer_is_ringing()) {
                     ESP_LOGI(TAG, "center button press: stop timer alarm");
                     tater_protocol_timer_stop_from_device();
@@ -749,7 +787,7 @@ static void button_task(void *arg)
                     setup_click_count = 0;
                     setup_armed_ticks = 0;
                     setup_click_window_ticks = 0;
-                } else if (press_ticks > 0 && press_ticks <= SETUP_RESET_SHORT_CLICK_MAX_TICKS) {
+                } else if (!TATER_BOARD_S3_BOX && press_ticks > 0 && press_ticks <= SETUP_RESET_SHORT_CLICK_MAX_TICKS) {
                     if (setup_click_window_ticks <= 0) {
                         setup_click_count = 0;
                     }

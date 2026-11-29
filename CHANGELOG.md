@@ -1,5 +1,18 @@
 # Changelog
 
+## S3 Box 0.8.5-rev1
+
+- Hold the front red Home touch circle for about 0.6 seconds to record an
+  intercom broadcast; release it to send through Tater or the Home Assistant
+  bridge. Ordinary screen touches do not start a broadcast.
+- Read GT911 and TT21100 Home reports on the existing I2C bus and button task.
+  Ignore a key held during startup and cancel recording after a touch read
+  failure until the key is released.
+- Add touch-reader and button-gesture host regressions. Verify a real broadcast
+  on S3 Box hardware.
+- Publish only the S3 Box revision. Preserve the other four boards' 0.8.5
+  versions, artifact URLs, and hashes in the combined update manifest.
+
 ## 0.8.5
 
 - Recover 4 KiB of internal RAM on USB Ethernet boots by placing the USB host

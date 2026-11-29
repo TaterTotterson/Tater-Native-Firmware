@@ -1,8 +1,5 @@
-- **Native firmware 0.8.5** improves USB Ethernet memory headroom, Satellite1 SPI safety, and downloaded wake sounds across the five Native targets.
-- Recover 4 KiB of internal RAM on USB Ethernet boots by moving the USB host event-task stack to PSRAM. DMA transfer buffers remain separate.
-- Fix SPI DMA allocation-failure cleanup and pad Satellite1's scratch buffers for the SDK's aligned copies, preserving existing transfer lengths.
-- Play the selected downloaded wake sound on ReSpeaker and original Atom Echo instead of substituting a built-in cue from their reduced sound catalogs.
-- Reduce S3 crash snapshots for their 64 KiB partition and record the full firmware ELF hash for accurate crash matching.
-- Add SPI DMA failure/alignment and board-profile sound regressions. All 41 host regression scripts, 11 release-packaging tests, and three Satellite1 direction-display tests pass.
-- Include the Bluetooth startup and remote-cache fixes from 0.8.4. Continuous BLE remains off by default, with global defaults and per-satellite overrides; room presence and movement tracking remain removed.
-- Preserve the current wake models and XMOS firmware. Link the README to the Tater Wake Words library and clarify S3 Box setup reset and its side USB-C port for PoE Ethernet. Original Atom Echo retains its reduced no-BLE profile; its OTA hardware validation remains pending.
+- **S3 Box 0.8.5-rev1** adds hold-to-broadcast on the red Home touch circle on the front.
+- Hold Home for about 0.6 seconds, speak while holding, then release to send the intercom broadcast through Tater or the Home Assistant bridge. Ordinary screen touches do not start a broadcast.
+- Use the existing I2C bus and button task for GT911 and TT21100 Home input. Ignore a key held at startup; cancel recording safely after a touch read failure and require release before another broadcast.
+- Add touch-reader and button-gesture regression coverage. A real S3 Box broadcast was tested successfully with the other satellites.
+- Update only S3 Box. Voice PE, Satellite1, ReSpeaker XVF3800, and original Atom Echo retain their existing 0.8.5 versions and published binaries. No Tater or bridge update is required for this feature.

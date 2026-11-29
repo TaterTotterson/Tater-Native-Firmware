@@ -52,6 +52,8 @@ jobs:
             echo "board=voicepe" >> "$GITHUB_OUTPUT"
           elif [[ "$TAG" == native-atom-echo-* ]]; then
             echo "board=atom_echo" >> "$GITHUB_OUTPUT"
+          elif [[ "$TAG" == native-s3-box-* ]]; then
+            echo "board=s3_box" >> "$GITHUB_OUTPUT"
           else
             echo "board=all" >> "$GITHUB_OUTPUT"
           fi
@@ -66,6 +68,8 @@ jobs:
             platformio run -e voicepe
           elif [ "$RELEASE_BOARD" = atom_echo ]; then
             platformio run -e atom_echo
+          elif [ "$RELEASE_BOARD" = s3_box ]; then
+            platformio run -e s3_box
           else
             platformio run -e voicepe -e sat1 -e respeaker_xvf3800 -e s3_box -e atom_echo
           fi
@@ -158,6 +162,8 @@ jobs:
             TITLE="Voice PE Firmware ${DISPLAY_VERSION}"
           elif [ "$RELEASE_BOARD" = atom_echo ]; then
             TITLE="Atom Echo Firmware ${DISPLAY_VERSION}"
+          elif [ "$RELEASE_BOARD" = s3_box ]; then
+            TITLE="S3 Box Firmware ${DISPLAY_VERSION}"
           fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "${RELEASE_DIR}"/* --clobber

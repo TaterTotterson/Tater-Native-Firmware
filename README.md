@@ -549,6 +549,10 @@ reset and USB recovery remain available.
 S3 Box does not currently implement the physical setup-reset gesture. Use
 Tater's setup-mode command while connected, or USB recovery when disconnected.
 
+On S3 Box, hold the red Home touch circle on the front for about 0.6 seconds
+to start recording an intercom broadcast. Release it to send through Tater or
+the Home Assistant bridge. Ordinary screen touches do not start a broadcast.
+
 ### Bench Testing Unpaired Devices
 
 Unpaired native satellites are rejected by default. For bench testing only, set:

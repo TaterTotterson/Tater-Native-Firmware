@@ -30,6 +30,7 @@ idf_component_register(
         "boards/atom_echo/audio_atom_echo.c"
         "boards/atom_echo/led_atom_echo.c"
         "boards/s3_box/display_s3_box.c"
+        "boards/s3_box/touch_s3_box.c"
         "boards/voice_pe/button_voice_pe.c"
         "boards/voice_pe/led_ring_voice_pe.c"
         "cache_storage.c"
