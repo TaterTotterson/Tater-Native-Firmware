@@ -7,6 +7,9 @@
 #include <strings.h>
 
 #include "board.h"
+#if TATER_BOARD_S3_BOX
+#include "boards/s3_box/companion_display_s3_box.h"
+#endif
 #include "cJSON.h"
 #include "esp_core_dump.h"
 #include "esp_app_desc.h"
@@ -2891,6 +2894,9 @@ static void send_hello(void)
     cJSON_AddBoolToObject(caps, "led_ring", !TATER_BOARD_ATOM_ECHO);
     cJSON_AddBoolToObject(caps, "status_led", true);
     cJSON_AddBoolToObject(caps, "display", TATER_BOARD_S3_BOX);
+#if TATER_BOARD_S3_BOX
+    cJSON_AddNumberToObject(caps, "companion_display_notifications_version", 1);
+#endif
     cJSON_AddBoolToObject(caps, "buttons", true);
     cJSON_AddBoolToObject(caps, "touch", TATER_BOARD_S3_BOX);
     cJSON_AddBoolToObject(caps, "line_out", TATER_CAP_LINE_OUT);
@@ -3894,6 +3900,7 @@ void tater_protocol_send_status(const char *state)
         heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)
     );
 #if TATER_BOARD_S3_BOX
+    tater_s3_box_companion_append_status(payload);
     tater_s3_box_mic_status_t mic_status;
     if (tater_audio_s3_box_mic_status_snapshot(&mic_status)) {
         cJSON *mic = cJSON_CreateObject();

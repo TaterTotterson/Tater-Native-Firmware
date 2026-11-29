@@ -27,6 +27,8 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "native_settings.h"
+#include "network_manager.h"
+#include "companion_display_s3_box.h"
 #include "ota_update.h"
 #include "tater_protocol.h"
 
@@ -1595,13 +1597,13 @@ static esp_err_t parse_display_events(
     return ESP_OK;
 }
 
-static void display_notification_publish(const display_notification_t *notification, const uint16_t *image)
+static bool display_notification_publish(const display_notification_t *notification, const uint16_t *image)
 {
     if (!notification || !s_notification_lock) {
-        return;
+        return false;
     }
     if (xSemaphoreTake(s_notification_lock, pdMS_TO_TICKS(500)) != pdTRUE) {
-        return;
+        return false;
     }
     s_notification = *notification;
     s_notification.has_image = image && s_notification_image;
@@ -1610,6 +1612,32 @@ static void display_notification_publish(const display_notification_t *notificat
         memcpy(s_notification_image, image, DISPLAY_EVENT_IMAGE_WIDTH * DISPLAY_EVENT_IMAGE_HEIGHT * sizeof(uint16_t));
     }
     xSemaphoreGive(s_notification_lock);
+    return true;
+}
+
+static esp_err_t receive_companion_notice(
+    const tater_companion_notice_t *notice, const uint8_t *image, size_t image_size, bool *image_shown)
+{
+    display_notification_t notification = {.ttl_seconds = (notice->ttl_ms + 999U) / 1000U};
+    strlcpy(notification.kind, notice->kind, sizeof(notification.kind));
+    strlcpy(notification.priority, notice->priority, sizeof(notification.priority));
+    strlcpy(notification.title, notice->title[0] ? notice->title : "Notification", sizeof(notification.title));
+    strlcpy(notification.message, notice->description, sizeof(notification.message));
+    notification_extract_face_id(&notification);
+    uint16_t *pixels = NULL;
+    if (image && image_size && (!strcasecmp(notice->image_content_type, "image/jpeg") ||
+        !strcasecmp(notice->image_content_type, "image/jpg"))) {
+        pixels = display_alloc(DISPLAY_EVENT_IMAGE_WIDTH * DISPLAY_EVENT_IMAGE_HEIGHT * sizeof(uint16_t));
+        if (!pixels || decode_event_jpeg(image, image_size, pixels) != ESP_OK) {
+            free(pixels);
+            pixels = NULL;
+        }
+    }
+    /* Unsupported/invalid artwork must not hide the useful notification text. */
+    bool published = display_notification_publish(&notification, pixels);
+    *image_shown = pixels != NULL;
+    free(pixels);
+    return published ? ESP_OK : ESP_ERR_TIMEOUT;
 }
 
 static bool fetch_display_events(void)
@@ -2222,8 +2250,14 @@ static void display_feed_task(void *arg)
 static void display_event_task(void *arg)
 {
     (void)arg;
+    bool companion_started = false;
     vTaskDelay(pdMS_TO_TICKS(3000));
     while (true) {
+        if (!companion_started && s_display_ready && tater_network_is_connected()) {
+            esp_err_t result = tater_s3_box_companion_start(receive_companion_notice);
+            companion_started = result == ESP_OK;
+            if (!companion_started) ESP_LOGW(TAG, "companion notification startup failed: %s", esp_err_to_name(result));
+        }
         if (s_display_ready && tater_protocol_is_connected() && !tater_ota_is_running()) {
             if (!fetch_display_events()) {
                 ESP_LOGD(TAG, "display event refresh failed");

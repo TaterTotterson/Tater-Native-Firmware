@@ -1,0 +1,3 @@
+# Sendspin and Companion Display each reserve three HTTP-server sockets.
+# Leave room for discovery, mDNS, control, alert clients and OTA downloads.
+CONFIG_LWIP_MAX_SOCKETS=16

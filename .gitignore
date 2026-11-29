@@ -9,6 +9,7 @@ sdkconfig.*
 !sdkconfig.defaults
 !sdkconfig.usb_ethernet.defaults
 !sdkconfig.atom_echo.defaults
+!sdkconfig.s3_box.defaults
 .DS_Store
 __pycache__/
 *.pyc

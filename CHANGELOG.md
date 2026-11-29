@@ -1,5 +1,20 @@
 # Changelog
 
+## S3 Box 0.8.5-rev3
+
+- Add Echo-compatible Companion Display discovery and direct HTTP notification
+  delivery, restoring Awareness Core display alerts on S3 Box.
+- Reuse the existing alert cards, JPEG snapshot decoding and Face ID text.
+  Bound request/image sizes, put service task stacks in PSRAM, retain voice and
+  timer screen priority, and preserve the older controller polling feed.
+- Report notification readiness, delivery/image counters and discovery replies.
+  Add notification validation, TTL, discovery and LAN-address host regressions.
+- Increase only S3 Box's socket limit to keep direct alerts, Sendspin and OTA
+  available together; report HTTP counters and network socket usage.
+- Verify Awareness discovery/image delivery and normal voice on the connected
+  S3 Box, plus BLE scanning, text fallback, invalid/oversized requests and an
+  OTA download/reboot with the receiver enabled. All 44 host scripts pass.
+
 ## S3 Box 0.8.5-rev2
 
 - Read the BOX-3 hardware microphone mute signal. Reinitialize its ES7210 after unmute, discard settling frames, and permit boot while the microphone ADC is powered off.

@@ -553,6 +553,15 @@ On S3 Box, hold the red Home touch circle on the front for about 0.6 seconds
 to start recording an intercom broadcast. Release it to send through Tater or
 the Home Assistant bridge. Ordinary screen touches do not start a broadcast.
 
+### S3 Box Awareness Alerts
+
+S3 Box **0.8.5-rev3** receives Awareness Core's **Displays** alerts through the
+same Companion Display discovery and direct notification protocol as the Echos.
+Alerts show titles, text, JPEG snapshots and Face ID details in the existing
+cards. Voice and timer screens keep their priority. See the
+[notification receiver documentation](docs/s3_box_notifications.md) for limits
+and diagnostics.
+
 ### Bench Testing Unpaired Devices
 
 Unpaired native satellites are rejected by default. For bench testing only, set:
@@ -641,10 +650,11 @@ After a successful build:
 Use `--board voicepe`, `--board satellite1`, `--board respeaker_xvf3800`, or
 `--board s3_box` to package a single board.
 
-For a public single-board release, use a `native-satellite1-*` tag for Satellite1
-or a `native-voicepe-*` tag for Voice PE. The release workflow builds only the
-matching `sat1` or `voicepe` target and carries forward the other boards' published
-versions, URLs and checksums into the combined manifest. Other `native-*` tags
+For a public single-board release, use a `native-satellite1-*` tag for Satellite1,
+`native-voicepe-*` for Voice PE, `native-atom-echo-*` for Atom Echo, or
+`native-s3-box-*` for S3 Box. The release workflow builds only the matching
+target and carries forward the other boards' published versions, URLs and
+checksums into the combined manifest. Other `native-*` tags
 build all boards. A tag push publishes the GitHub release and updates `latest`.
 The normal `sat1` target includes XMOS 1.2.0-dev.13; capture/bench
 instrumentation is excluded.

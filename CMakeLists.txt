@@ -5,6 +5,10 @@ if(TATER_NATIVE_BUILD_ENV STREQUAL "atom_echo")
     file(STRINGS "${CMAKE_SOURCE_DIR}/main/boards/atom_echo/board_atom_echo.h" ATOM_VERSION_LINE
         REGEX "^#define TATER_FIRMWARE_VERSION ")
     string(REGEX REPLACE ".*\"([^\"]+)\".*" "\\1" PROJECT_VER "${ATOM_VERSION_LINE}")
+elseif(TATER_NATIVE_BUILD_ENV STREQUAL "s3_box")
+    set(SDKCONFIG_DEFAULTS
+        "${CMAKE_SOURCE_DIR}/sdkconfig.defaults"
+        "${CMAKE_SOURCE_DIR}/sdkconfig.s3_box.defaults")
 endif()
 
 option(TATER_USB_ETHERNET "Build RTL8152 USB Ethernet support" OFF)

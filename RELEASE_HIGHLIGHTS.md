@@ -1,5 +1,5 @@
-- **S3 Box 0.8.5-rev2** restores the microphone after using the physical mute button. Reinitialize the ES7210 when microphone power returns, then discard settling frames and restart wake features.
-- Allow boot while the hardware microphone is muted. Recover persistent digital-zero audio or read stalls with bounded retries; the physical mute signal prevents recovery and new voice or broadcast sessions while muted.
-- Add microphone readiness, hardware mute and recovery diagnostics. Retain the Home touch hold-to-broadcast controls from rev1.
-- Validate on a physical S3 Box: mute/unmute followed by wake and Home-button broadcast worked. Telemetry reported one successful recovery and zero failures. Boot-muted and failure/retry paths are covered by host tests.
+- **S3 Box 0.8.5-rev3** restores Awareness Core display alerts using the same Companion Display discovery and direct notification protocol as the Echos.
+- Show alert titles, descriptions, JPEG snapshots and Face ID text in the existing Awareness cards. JPEG artwork supports up to 1 MiB; unsupported or undecodable images retain the alert text. Voice and timer screens keep their priority.
+- Reserve enough network sockets for direct alerts, Sendspin and OTA downloads to coexist. Use PSRAM task stacks, bound request/image sizes, and report notification, image, discovery and connection diagnostics.
+- Validate on a physical S3 Box: Awareness discovery and image alerts, normal voice, BLE scanning, text fallback, invalid/oversized requests and an OTA download/reboot passed. All 44 host regression scripts pass. Retain rev2 microphone recovery and rev1 Home touch hold-to-broadcast.
 - Update only S3 Box. Preserve the other four boards' existing 0.8.5 versions, published artifact URLs and SHA-256 values. No Tater or bridge update is required.
