@@ -1,8 +1,5 @@
-- **Native firmware 0.8.1** rebuilds Voice PE, Satellite1, ReSpeaker XVF3800, ESP32-S3-BOX-3 and the experimental original M5Stack Atom Echo. Voice PE and Satellite1 now use plain 0.8.1 board versions, without revision suffixes.
-- Replace embedded Hey Tater and its matching boundary model with the new child/teen/adult training result. Set the built-in wake defaults to threshold 0.97/window 5, close-miss threshold 0.80 and boundary threshold 0.64.
-- Add negotiated version 3 wake-audio streaming: send STT verification audio first from the original recording, then optional wake/close-miss training audio while idle. Bound transfers, cancel stale connections, and preserve legacy controller fallback.
-- Add original Atom Echo support with its own ESP32/4 MB partition layout, hardware audio and LED/button controls, wake/push-to-talk activation, HTTPS model downloads, checksum-checked flash model storage and embedded fallback.
-- Fit Atom wake and boundary inference into a shared workspace, use segmented audio history and queues, preserve command preroll/ordered boundary markers, and release inference/audio buffers around playback. Sendspin remains unavailable on this memory-constrained target.
-- Extend board-aware USB flashing, release packaging, flash-size checks and host regressions for Atom and the shared wake-audio path.
-- Retain the current XMOS payloads and direction-tracking improvements for Voice PE (1.3.4) and Satellite1 (1.2.0-dev.13), plus existing USB Ethernet support on the standard S3 images.
-- Repair Linux release checks: keep strict GCC warnings enabled for the flash-store fixture, and honor `IDF_PATH` when locating ESP-IDF for wake-audio and recording tests.
+- **Native firmware 0.8.2** rebuilds Voice PE, Satellite1, ReSpeaker XVF3800, ESP32-S3-BOX-3 and the experimental original M5Stack Atom Echo.
+- Restore optional continuous BLE advertisement scanning on supported ESP32-S3 boards. Keep it off by default and expose it through updated Tater and Home Assistant bridge controllers, with global defaults and per-satellite overrides.
+- Reuse the existing scanner and forwarding path, pause for voice activity, preserve manual discovery and active GATT connections, and stop continuous scanning when the controller disconnects. Saved bonds do not enable scanning.
+- Keep Tater room presence and movement tracking removed. The original Atom Echo keeps its reduced profile without BLE; document its native OTA and ESP32/4 MB USB recovery support.
+- Preserve the current wake models, Voice PE XMOS 1.3.4 and Satellite1 XMOS 1.2.0-dev.13. Physical BLE coverage/latency and Atom OTA testing remain pending.

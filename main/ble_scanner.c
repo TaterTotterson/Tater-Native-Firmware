@@ -49,6 +49,7 @@ typedef struct {
 static portMUX_TYPE s_ble_lock = portMUX_INITIALIZER_UNLOCKED;
 static tater_ble_batch_callback_t s_batch_callback;
 static volatile bool s_requested_enabled;
+static volatile bool s_continuous_enabled;
 static volatile bool s_initialized;
 static volatile bool s_synced;
 static volatile bool s_scanning;
@@ -380,6 +381,7 @@ void tater_ble_scanner_init(tater_ble_batch_callback_t batch_callback)
     memset(&s_stats, 0, sizeof(s_stats));
     s_stats.supported = supported;
     s_requested_enabled = false;
+    s_continuous_enabled = false;
     portEXIT_CRITICAL(&s_ble_lock);
 }
 
@@ -389,11 +391,12 @@ void tater_ble_scanner_poll(bool audio_busy)
     if (s_requested_enabled && elapsed_at_least(now_ms, s_scan_started_ms, s_scan_duration_ms)) {
         s_requested_enabled = false;
     }
-    s_paused_for_audio = s_requested_enabled && (audio_busy || s_connection_hold);
+    bool requested = s_continuous_enabled || s_requested_enabled;
+    s_paused_for_audio = requested && (audio_busy || s_connection_hold);
 
 #if CONFIG_BT_ENABLED && CONFIG_BT_NIMBLE_ENABLED
     if (xSemaphoreTake(s_stack_lock, 0) != pdTRUE) return;
-    bool want_scan = s_initialized && s_requested_enabled && s_synced && !audio_busy && !s_connection_hold;
+    bool want_scan = s_initialized && requested && s_synced && !audio_busy && !s_connection_hold;
     if (want_scan) {
         start_scan();
     } else if (s_scanning || (s_initialized && ble_gap_disc_active())) {
@@ -443,7 +446,7 @@ void tater_ble_scanner_get_stats(tater_ble_scanner_stats_t *stats)
     portENTER_CRITICAL(&s_ble_lock);
     *stats = s_stats;
     stats->supported = tater_ble_scanner_supported();
-    stats->enabled = s_requested_enabled;
+    stats->enabled = s_continuous_enabled || s_requested_enabled;
     stats->initialized = s_initialized;
     stats->synced = s_synced;
     stats->scanning = s_scanning;
@@ -503,4 +506,5 @@ void tater_ble_scanner_discover(uint32_t duration_ms)
 }
 
 void tater_ble_scanner_hold(bool hold) { s_connection_hold = hold; }
-bool tater_ble_scanner_requested(void) { return s_requested_enabled; }
+void tater_ble_scanner_set_continuous(bool enabled) { s_continuous_enabled = enabled; }
+bool tater_ble_scanner_requested(void) { return s_continuous_enabled || s_requested_enabled; }

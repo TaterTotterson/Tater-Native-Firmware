@@ -46,6 +46,8 @@ static char saved_mode[16];
 static uint8_t saved_boundary = 1;
 static unsigned commits;
 int64_t esp_timer_get_time(void) { return 1000000; }
+static bool continuous;
+bool tater_ble_proxy_set_continuous(bool enabled) { continuous = enabled; return true; }
 void tater_leds_set_brightness(uint8_t value) { (void)value; }
 void tater_sendspin_set_volume(uint8_t value) { (void)value; }
 bool tater_sendspin_set_output_channel_mode(const char *value) { (void)value; return false; }
@@ -120,6 +122,12 @@ NATIVE_TEST = r'''
 int main(void) {
     tater_live_settings_init_defaults();
     const tater_live_settings_t *s=tater_live_settings_get();
+    assert(!s->ble_continuous_scan && !continuous);
+    apply("{\"ble_continuous_scan\":true}"); assert(s->ble_continuous_scan && continuous);
+    apply("{\"volume_percent\":42}"); assert(s->ble_continuous_scan && continuous);
+    apply("{\"ble_continuous_scan\":false}"); assert(!s->ble_continuous_scan && !continuous);
+    cJSON *bad=cJSON_Parse("{\"ble_continuous_scan\":\"true\"}");
+    assert(!tater_live_settings_apply_json(bad)); cJSON_Delete(bad);
     assert(!s->wake_audio_streaming && !s->wake_audio_streaming_version);
     apply("{\"capture_wake_audio\":true,\"capture_close_misses\":true,\"wake_verifier_mode\":\"enforce\",\"wake_verifier_window_ms\":2000,\"aec_enabled\":true,\"barge_in_enabled\":true}");
     assert(s->capture_wake_audio && s->capture_close_misses && s->aec_enabled && s->barge_in_enabled);

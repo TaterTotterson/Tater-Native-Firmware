@@ -586,10 +586,36 @@ static void worker(void *unused)
             tater_ble_scanner_discover(0);
             if (stats.initialized) ble_gap_conn_cancel();
         }
+        if (!s_reset && tater_ble_scanner_requested()) {
+            tater_ble_scanner_stats_t stats = {0};
+            tater_ble_scanner_get_stats(&stats);
+            if (!stats.initialized) ensure_stack();
+        }
         if (s_connection != BLE_HS_CONN_HANDLE_NONE || tater_ble_scanner_requested() || uxQueueMessagesWaiting(s_requests)) idle = 0;
         else if (!idle) idle = now_ms();
         else if ((uint32_t)(now_ms() - idle) >= 3000) { tater_ble_stack_stop(); idle = now_ms(); }
     }
+}
+static bool ensure_worker(void)
+{
+    portENTER_CRITICAL(&s_init_lock);
+    bool starting = s_starting;
+    if (!s_worker && !starting) s_starting = true;
+    portEXIT_CRITICAL(&s_init_lock);
+    if (!s_worker && !starting) {
+        if (!s_requests) s_requests = xQueueCreateWithCaps(REQUEST_MAX, sizeof(request_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!s_events) s_events = xQueueCreateWithCaps(EVENT_MAX, sizeof(event_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (s_requests && s_events) xTaskCreatePinnedToCoreWithCaps(worker, "ble_proxy", 8192, NULL, 3, &s_worker, 0, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        s_starting = false;
+    }
+    return s_worker != NULL;
+}
+bool tater_ble_proxy_set_continuous(bool enabled)
+{
+    if (enabled && !ensure_worker()) return false;
+    if (enabled) s_reset = false;
+    tater_ble_scanner_set_continuous(enabled);
+    return true;
 }
 void tater_ble_proxy_init(tater_ble_proxy_send_t send)
 {
@@ -601,6 +627,7 @@ void tater_ble_proxy_reset(void)
 {
     ++s_epoch;
     s_reset = true;
+    tater_ble_scanner_set_continuous(false);
     tater_ble_scanner_discover(0);
 }
 void tater_ble_proxy_poll(void)
@@ -674,21 +701,13 @@ void tater_ble_proxy_request(const char *message_id, const cJSON *payload)
         }
     }
     if (!valid) { reply_error(request, "bad_request"); free(request); return; }
-    portENTER_CRITICAL(&s_init_lock);
-    bool starting = s_starting;
-    if (!s_worker && !starting) s_starting = true;
-    portEXIT_CRITICAL(&s_init_lock);
-    if (!s_worker && !starting) {
-        if (!s_requests) s_requests = xQueueCreateWithCaps(REQUEST_MAX, sizeof(request_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        if (!s_events) s_events = xQueueCreateWithCaps(EVENT_MAX, sizeof(event_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        if (s_requests && s_events) xTaskCreatePinnedToCoreWithCaps(worker, "ble_proxy", 8192, NULL, 3, &s_worker, 0, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        s_starting = false;
-    }
+    ensure_worker();
     if (!s_worker || xQueueSend(s_requests, request, 0) != pdTRUE) reply_error(request, "busy");
     memset(request->pin, 0, sizeof(request->pin));
     free(request);
 }
 #else
+bool tater_ble_proxy_set_continuous(bool enabled) { return !enabled; }
 void tater_ble_proxy_init(tater_ble_proxy_send_t send) { (void)send; }
 void tater_ble_proxy_request(const char *id, const cJSON *payload) { (void)id; (void)payload; }
 void tater_ble_proxy_poll(void) {}

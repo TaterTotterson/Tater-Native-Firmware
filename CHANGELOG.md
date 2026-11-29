@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.8.2
+
+- Restore opt-in continuous Bluetooth advertisement scanning, off by default,
+  with voice-activity pauses and preserved manual discovery/GATT connections.
+- Add capability-gated controller settings and disconnect cleanup. Room presence
+  and movement tracking remain removed. Atom Echo retains its reduced no-BLE profile.
+- Document original Atom Echo OTA and board-specific ESP32/4 MB USB recovery.
+  Rebuild all five board images with the existing wake models and XMOS payloads.
+
 ## 0.8.1
 
 - Publish the complete five-board 0.8.0 firmware update as 0.8.1 after correcting the Linux host regression checks; the refreshed Hey Tater models and all runtime changes below are included.

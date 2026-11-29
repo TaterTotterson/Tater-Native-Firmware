@@ -2913,6 +2913,8 @@ static void send_hello(void)
     cJSON_AddBoolToObject(caps, "ble_gatt_pairing", tater_ble_scanner_supported());
     cJSON_AddNumberToObject(caps, "ble_gatt_pairing_version", 1);
     cJSON_AddBoolToObject(caps, "ble_on_demand", tater_ble_scanner_supported());
+    cJSON_AddBoolToObject(caps, "ble_continuous_scan", tater_ble_scanner_supported());
+    cJSON_AddNumberToObject(caps, "ble_continuous_scan_version", 1);
     cJSON_AddNumberToObject(caps, "ble_on_demand_version", 1);
     cJSON_AddBoolToObject(caps, "audio_scenes", TATER_CAP_AUDIO_SCENES);
     cJSON_AddBoolToObject(caps, "audio_ducking", TATER_CAP_AUDIO_SCENES);

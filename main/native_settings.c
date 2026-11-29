@@ -7,6 +7,7 @@
 #include <strings.h>
 
 #include "board.h"
+#include "ble_proxy.h"
 #include "audio_i2s.h"
 #include "sendspin_player.h"
 #include "esp_log.h"
@@ -279,6 +280,13 @@ bool tater_live_settings_apply_json(const cJSON *payload)
 {
     if (!cJSON_IsObject(payload)) {
         return false;
+    }
+
+    const cJSON *ble_continuous = cJSON_GetObjectItemCaseSensitive(payload, "ble_continuous_scan");
+    if (ble_continuous) {
+        if (!cJSON_IsBool(ble_continuous)
+                || !tater_ble_proxy_set_continuous(cJSON_IsTrue(ble_continuous))) return false;
+        s_settings.ble_continuous_scan = cJSON_IsTrue(ble_continuous);
     }
 
     const cJSON *wake_engine = cJSON_GetObjectItem(payload, "wake_engine");
@@ -600,6 +608,7 @@ void tater_live_settings_add_status(cJSON *payload)
     cJSON_AddNumberToObject(settings, "wake_verifier_window_ms", s_settings.wake_verifier_window_ms);
     cJSON_AddNumberToObject(settings, "wake_verifier_timeout_ms", s_settings.wake_verifier_timeout_ms);
     cJSON_AddBoolToObject(settings, "wake_sound_enabled", s_settings.wake_sound_enabled);
+    cJSON_AddBoolToObject(settings, "ble_continuous_scan", s_settings.ble_continuous_scan);
     cJSON_AddStringToObject(settings, "wake_sound", s_settings.wake_sound);
     cJSON_AddStringToObject(settings, "wake_sound_url", s_settings.wake_sound_url);
     cJSON_AddBoolToObject(settings, "aec_enabled", s_settings.aec_enabled);

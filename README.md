@@ -321,16 +321,24 @@ follow the same timeline.
 - Broadcast/intercom routing is handled by Tater so room targeting can happen on
   the server side
 - On-demand BLE discovery and an Echo-compatible GATT proxy on all four board
-  families, including Voice PE. Bluetooth starts only for an explicit device
-  scan or a device operation; discovery times out and pauses during listening,
+  families, including Voice PE. By default Bluetooth starts only for an explicit
+  device scan or a device operation; discovery times out and pauses during listening,
   thinking, and playback. One active connection, such as Meshtastic, keeps the
   radio enabled until disconnected. Saved bonds remain in NVS and do not start
   scanning. The proxy supports services, reads, writes, notifications, and secure
   six-digit PIN pairing. Bluetooth and Wi-Fi share airtime; enabling Bluetooth
-  does not disconnect Wi-Fi. Broadcast-only sensors are not monitored continuously.
+  does not disconnect Wi-Fi. Broadcast-only sensors need opt-in continuous scanning.
   Discovery trees and request buffers use PSRAM, while the Bluetooth host task
   retains an internal stack for flash/NVS operations. Failed radio startup leaves
   voice service available.
+
+Continuous Bluetooth scanning is **off by default**. In Tater's global satellite
+settings or the Home Assistant bridge's Voice Defaults, enable **Continuous
+Bluetooth scanning** to receive ongoing BLE sensor broadcasts. Each capable
+satellite can choose **Use global setting**, **On**, or **Off**. Scanning pauses
+during voice activity. Turning it off preserves active GATT connections and
+manual discovery. This does not restore Tater room presence or movement tracking;
+HA integrations can consume the forwarded advertisements independently.
 
 ### Board-Specific Hardware
 

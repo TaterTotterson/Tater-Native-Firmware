@@ -152,3 +152,17 @@ Excluded: Sendspin, audio scenes/background mixing, FLAC, BLE proxy/scanning,
 USB Ethernet, AEC, barge-in, wake during playback, and custom
 wake sound downloads. The capability handshake reports the reduced
 profile. Shared ESP32-S3 targets retain their normal features and buffers.
+
+## Controller firmware updates
+
+Tater and the Home Assistant bridge recognize `atom-echo` as the `atom_echo`
+release target and use its app-only OTA image from the native release manifest.
+Normal Wi-Fi OTA preserves Wi-Fi, pairing and saved settings. The controllers
+check release artifact size and SHA-256 and use their normal OTA progress and
+reconnect/version verification. Atom EchoS3R is a different target.
+
+The Atom uses ESP32, 4 MB flash, and 0x1c0000-byte app slots at 0x10000 and
+0x1d0000. USB recovery metadata and image limits use this layout rather than
+the larger ESP32-S3 layout. OTA support in source requires the matching Tater
+or bridge update plus a published Atom release; a physical Atom OTA regression
+has not been performed as part of this controller integration check.

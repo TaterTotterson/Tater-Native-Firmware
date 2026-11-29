@@ -6,6 +6,7 @@
 #include "cJSON.h"
 
 typedef struct {
+    bool ble_continuous_scan;
     bool wake_audio_streaming;
     uint8_t wake_audio_streaming_version;
     char activation_mode[16];
