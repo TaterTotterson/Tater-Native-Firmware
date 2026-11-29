@@ -53,6 +53,5 @@ esp_err_t tater_ble_stack_start(void);
 esp_err_t tater_ble_stack_stop(void);
 void tater_ble_scanner_discover(uint32_t duration_ms);
 void tater_ble_scanner_set_continuous(bool enabled);
-void tater_ble_scanner_set_continuous(bool enabled);
 void tater_ble_scanner_hold(bool hold);
 bool tater_ble_scanner_requested(void);

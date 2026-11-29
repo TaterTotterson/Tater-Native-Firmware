@@ -10,8 +10,10 @@
 #include "doa_direction_memory.h"
 #include "driver/gpio.h"
 #include "esp_log.h"
+#include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/idf_additions.h"
 #include "freertos/task.h"
 #include "led_strip.h"
 #include "native_settings.h"
@@ -1444,6 +1446,13 @@ static void led_task(void *arg)
     }
 }
 
+static esp_err_t start_led_task(void)
+{
+    // Rendering never writes flash; keep DMA-capable RAM for radio/audio work.
+    return xTaskCreatePinnedToCoreWithCaps(led_task, "tater_leds", 4096, NULL, 4,
+        NULL, 0, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
+}
+
 esp_err_t tater_leds_init(void)
 {
 #if TATER_BOARD_RESPEAKER_XVF3800
@@ -1455,8 +1464,7 @@ esp_err_t tater_leds_init(void)
     memset(s_xvf_pixels, 0, sizeof(s_xvf_pixels));
     s_led_ready = true;
     ESP_ERROR_CHECK_WITHOUT_ABORT(tater_audio_xvf3800_set_led_ring(s_xvf_pixels, TATER_LED_COUNT));
-    xTaskCreatePinnedToCore(led_task, "tater_leds", 4096, NULL, 4, NULL, 0);
-    return ESP_OK;
+    return start_led_task();
 #else
     gpio_config_t power_config = {
         .pin_bit_mask = 1ULL << TATER_LED_POWER_EN,
@@ -1496,8 +1504,7 @@ esp_err_t tater_leds_init(void)
     }
     led_strip_clear(s_strip);
     s_led_ready = true;
-    xTaskCreatePinnedToCore(led_task, "tater_leds", 4096, NULL, 4, NULL, 0);
-    return ESP_OK;
+    return start_led_task();
 #endif
 }
 

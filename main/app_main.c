@@ -122,6 +122,7 @@ static void on_tater_ota_url(const char *url)
 
 void app_main(void)
 {
+    tater_protocol_record_boot_heap("entry");
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         ESP_ERROR_CHECK(nvs_flash_erase());
@@ -133,6 +134,13 @@ void app_main(void)
     ESP_ERROR_CHECK_WITHOUT_ABORT(tater_cache_init());
 
     ESP_ERROR_CHECK(tater_config_load(&s_config));
+    tater_protocol_record_boot_heap("config");
+    // Protect controller memory before USB, Wi-Fi and Sendspin start workers.
+    // Its radio and host remain disabled until an explicit Bluetooth request.
+    if (tater_config_has_network(&s_config)) {
+        tater_ble_scanner_init(tater_protocol_send_ble_adverts);
+    }
+    tater_protocol_record_boot_heap("ble");
     ESP_ERROR_CHECK(tater_leds_init());
     ESP_ERROR_CHECK(tater_button_init());
 #if TATER_BOARD_ATOM_ECHO
@@ -141,6 +149,7 @@ void app_main(void)
 
     ESP_ERROR_CHECK(tater_network_init());
     esp_err_t usb_err = tater_usb_ethernet_start();
+    tater_protocol_record_boot_heap("usb");
     ESP_ERROR_CHECK_WITHOUT_ABORT(usb_err);
     bool wired_setup_unavailable = !tater_config_has_wifi(&s_config)
         && (usb_err != ESP_OK || strcmp(tater_usb_ethernet_status(), "console_preserved") == 0);
@@ -177,6 +186,7 @@ void app_main(void)
     set_speaker_amp(true);
     ESP_ERROR_CHECK(tater_audio_i2s_init());
     ESP_ERROR_CHECK(tater_playback_init());
+    tater_protocol_record_boot_heap("audio");
 
     err = tater_config_has_wifi(&s_config) ? tater_wifi_connect(&s_config) : ESP_OK;
     if (err != ESP_OK) {
@@ -187,15 +197,17 @@ void app_main(void)
         );
         tater_leds_set_state(TATER_STATE_DISCONNECTED);
     }
+    tater_protocol_record_boot_heap("wifi");
     tater_protocol_init(&s_config, on_tater_state, on_tater_play_url, on_tater_play_tone, on_tater_ota_url);
-    // Bluetooth remains off until an explicit discovery or proxy request.
-    tater_ble_scanner_init(tater_protocol_send_ble_adverts);
+    tater_protocol_record_boot_heap("proto");
     ESP_ERROR_CHECK_WITHOUT_ABORT(tater_sendspin_init(&s_config));
     tater_protocol_start();
     ESP_ERROR_CHECK_WITHOUT_ABORT(tater_wake_engine_init());
+    tater_protocol_record_boot_heap("wake");
 
     tater_audio_i2s_start_task();
     tater_button_start_task();
+    tater_protocol_record_boot_heap("workers");
 
     unsigned service_ticks = 0;
     unsigned heartbeat_ticks = 0;

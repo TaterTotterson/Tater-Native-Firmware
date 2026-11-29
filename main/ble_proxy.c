@@ -105,6 +105,10 @@ static tater_ble_proxy_send_t s_send;
 static QueueHandle_t s_requests;
 static QueueHandle_t s_events;
 static TaskHandle_t s_worker;
+// Unpairing and store setup can access flash/NVS from this worker. Keep its
+// stack internal and reserve it before the voice/network heap is fragmented.
+static StackType_t s_worker_stack[8192];
+static StaticTask_t s_worker_storage;
 static StaticSemaphore_t s_op_lock_storage;
 static StaticSemaphore_t s_done_storage;
 static SemaphoreHandle_t s_op_lock;
@@ -605,7 +609,10 @@ static bool ensure_worker(void)
     if (!s_worker && !starting) {
         if (!s_requests) s_requests = xQueueCreateWithCaps(REQUEST_MAX, sizeof(request_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         if (!s_events) s_events = xQueueCreateWithCaps(EVENT_MAX, sizeof(event_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        if (s_requests && s_events) xTaskCreatePinnedToCoreWithCaps(worker, "ble_proxy", 8192, NULL, 3, &s_worker, 0, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (s_requests && s_events) {
+            s_worker = xTaskCreateStaticPinnedToCore(worker, "ble_proxy", sizeof(s_worker_stack),
+                NULL, 3, s_worker_stack, &s_worker_storage, 0);
+        }
         s_starting = false;
     }
     return s_worker != NULL;

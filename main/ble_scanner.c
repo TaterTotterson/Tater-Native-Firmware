@@ -13,6 +13,7 @@
 #include "freertos/task.h"
 
 #if CONFIG_BT_ENABLED && CONFIG_BT_NIMBLE_ENABLED
+#include "esp_bt.h"
 #include "host/ble_gap.h"
 #include "host/ble_hs.h"
 #include "host/util/util.h"
@@ -34,6 +35,9 @@ static TaskHandle_t s_host_task;
 #define TATER_BLE_BATCH_FLUSH_MS 500
 #define TATER_BLE_SCAN_INTERVAL_UNITS 512 /* 320 ms in 0.625 ms units. */
 #define TATER_BLE_SCAN_WINDOW_UNITS 48    /* 30 ms in 0.625 ms units. */
+#define TATER_BLE_CONTROLLER_START_MIN (64 * 1024)
+#define TATER_BLE_CONTROLLER_START_LARGEST (16 * 1024)
+#define TATER_BLE_HOST_START_MIN (12 * 1024)
 
 typedef struct {
     bool used;
@@ -63,6 +67,39 @@ static uint32_t s_batch_id;
 static uint32_t s_last_flush_ms;
 static tater_ble_dedupe_entry_t s_dedupe[TATER_BLE_DEDUPE_ENTRIES];
 static tater_ble_scanner_stats_t s_stats;
+#if CONFIG_BT_ENABLED && CONFIG_BT_NIMBLE_ENABLED
+static bool s_controller_ready;
+// Bond persistence can write flash from the host task, so its stack must stay
+// internal. Reserve it at link time instead of relying on the late heap.
+static StackType_t s_host_stack[CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE];
+static StaticTask_t s_host_task_storage;
+
+static esp_err_t prepare_controller(void)
+{
+    if (s_controller_ready) return ESP_OK;
+    size_t before = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+    size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+    if (before < TATER_BLE_CONTROLLER_START_MIN || largest < TATER_BLE_CONTROLLER_START_LARGEST) {
+        s_stats.last_error = ESP_ERR_NO_MEM;
+        ESP_LOGE(TAG, "Bluetooth controller setup skipped: dma_free=%u largest_dma=%u",
+            (unsigned)before, (unsigned)largest);
+        return ESP_ERR_NO_MEM;
+    }
+    // Match the old boot order, but do not enable the controller/PHY or host.
+    // The SDK allocates internal DMA memory here and can assert if a late
+    // request competes with the already-running voice/network workers.
+    esp_bt_controller_config_t config = BT_CONTROLLER_INIT_CONFIG_DEFAULT();
+    esp_err_t err = esp_bt_controller_init(&config);
+    s_controller_ready = err == ESP_OK;
+    s_stats.last_error = err;
+    ESP_LOGI(TAG, "controller prepared=%d dma_before=%u after=%u (radio disabled)",
+        s_controller_ready, (unsigned)before,
+        (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA));
+    return err;
+}
+#else
+static esp_err_t prepare_controller(void) { return ESP_ERR_NOT_SUPPORTED; }
+#endif
 
 static uint32_t monotonic_ms(void)
 {
@@ -182,7 +219,7 @@ static int gap_event(struct ble_gap_event *event, void *arg)
         portEXIT_CRITICAL(&s_ble_lock);
         return 0;
     }
-    if (event->type != BLE_GAP_EVENT_DISC || !s_requested_enabled || s_paused_for_audio) {
+    if (event->type != BLE_GAP_EVENT_DISC || !tater_ble_scanner_requested() || s_paused_for_audio) {
         return 0;
     }
 
@@ -273,7 +310,13 @@ static esp_err_t start_stack(void)
         return ESP_OK;
     }
     uint32_t before = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    esp_err_t err = nimble_port_init();
+    esp_err_t err = s_controller_ready && before >= TATER_BLE_HOST_START_MIN
+        ? ESP_OK : ESP_ERR_NO_MEM;
+    if (err == ESP_OK) err = esp_bt_controller_enable(ESP_BT_MODE_BLE);
+    if (err == ESP_OK) {
+        err = esp_nimble_init();
+        if (err != ESP_OK) esp_bt_controller_disable();
+    }
     if (err != ESP_OK) {
         portENTER_CRITICAL(&s_ble_lock);
         /*
@@ -282,10 +325,11 @@ static esp_err_t start_stack(void)
          * with very little internal heap after audio and Wi-Fi start.  Do not
          * retry every poll in that condition: repeated controller setup can
          * starve the WebSocket task and disconnect the satellite.
-         * A later explicit operation can retry; the main voice loop never
-         * attempts Bluetooth initialization automatically.
+         * A later explicit operation can retry the host; an unsafe controller
+         * setup is never retried after voice/network workers have started.
          */
         s_requested_enabled = false;
+        s_continuous_enabled = false;
         s_stats.last_error = err;
         portEXIT_CRITICAL(&s_ble_lock);
         ESP_LOGE(TAG, "NimBLE init failed: %s", esp_err_to_name(err));
@@ -295,15 +339,19 @@ static esp_err_t start_stack(void)
     ble_hs_cfg.sync_cb = on_sync;
     tater_ble_proxy_host_config();
     while (xSemaphoreTake(s_host_exited, 0) == pdTRUE) {}
-    if (xTaskCreatePinnedToCore(host_task, "nimble_host", CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE,
-                               NULL, configMAX_PRIORITIES - 4, &s_host_task, 0) != pdPASS) {
-        // SDK's convenience wrapper ignores task creation failure. Check it
-        // explicitly so low RAM produces an error instead of a stuck BT stack.
-        nimble_port_deinit();
-        s_host_task = NULL;
+    s_host_task = xTaskCreateStaticPinnedToCore(host_task, "nimble_host",
+        CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE, NULL, configMAX_PRIORITIES - 4,
+        s_host_stack, &s_host_task_storage, 0);
+    if (!s_host_task) {
+        esp_nimble_deinit();
+        esp_bt_controller_disable();
+        s_requested_enabled = false;
+        s_continuous_enabled = false;
+        s_stats.last_error = ESP_ERR_NO_MEM;
         return ESP_ERR_NO_MEM;
     }
     s_initialized = true;
+    s_stats.last_error = ESP_OK;
     uint32_t after = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     ESP_LOGI(TAG, "NimBLE started internal_heap_before=%u after=%u delta=%d",
         (unsigned)before,
@@ -314,7 +362,7 @@ static esp_err_t start_stack(void)
 
 static void start_scan(void)
 {
-    if (!s_synced || !s_requested_enabled || s_paused_for_audio || ble_gap_disc_active()) {
+    if (!s_synced || !tater_ble_scanner_requested() || s_paused_for_audio || ble_gap_disc_active()) {
         return;
     }
     uint8_t own_addr_type = 0;
@@ -383,6 +431,7 @@ void tater_ble_scanner_init(tater_ble_batch_callback_t batch_callback)
     s_requested_enabled = false;
     s_continuous_enabled = false;
     portEXIT_CRITICAL(&s_ble_lock);
+    prepare_controller();
 }
 
 void tater_ble_scanner_poll(bool audio_busy)
@@ -482,7 +531,8 @@ esp_err_t tater_ble_stack_stop(void)
     }
     vTaskDelete(s_host_task);
     s_host_task = NULL;
-    esp_err_t err = nimble_port_deinit();
+    esp_err_t err = esp_nimble_deinit();
+    if (err == ESP_OK) err = esp_bt_controller_disable();
     if (err == ESP_OK) {
         s_initialized = false;
         s_synced = false;

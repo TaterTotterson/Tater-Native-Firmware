@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.8.3
+
+- Fix Bluetooth startup watchdog resets on Voice PE and Satellite1 by preparing
+  controller memory before USB, Wi-Fi and Sendspin, while keeping the radio and
+  host disabled until scanning or a proxy operation is requested.
+- Reserve internal stacks for both Bluetooth workers so late startup and bond
+  storage do not depend on fragmented RAM or flash operations from PSRAM stacks.
+  Move LED/network-monitor stacks and ordinary allocations to PSRAM, retain
+  audio receive buffers, and trim the Wi-Fi TX reserve. Reject unsafe startup
+  without retries.
+- Fix continuous scanning and advertisement forwarding without a manual
+  discovery session. Preserve voice pauses, discovery expiry and opt-in defaults.
+- Add scanner lifecycle, memory failure and advertisement host regressions.
+- Report S3 boot heap checkpoints and the complete running firmware ELF hash
+  so interrupted updates can be distinguished from successfully installed images.
+
 ## 0.8.2
 
 - Restore opt-in continuous Bluetooth advertisement scanning, off by default,

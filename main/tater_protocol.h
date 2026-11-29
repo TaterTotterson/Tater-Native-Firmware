@@ -50,6 +50,7 @@ const char *tater_protocol_room(void);
 const char *tater_protocol_server_url(void);
 const char *tater_protocol_token(void);
 void tater_protocol_send_status(const char *state);
+void tater_protocol_record_boot_heap(const char *phase);
 void tater_protocol_prepare_wake_memory(void);
 bool tater_protocol_queue_wake_audio(const tater_wake_audio_request_t *request);
 /* Success transfers this one immutable PCM allocation to the TX scheduler. */

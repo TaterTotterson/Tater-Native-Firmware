@@ -321,16 +321,19 @@ follow the same timeline.
 - Broadcast/intercom routing is handled by Tater so room targeting can happen on
   the server side
 - On-demand BLE discovery and an Echo-compatible GATT proxy on all four board
-  families, including Voice PE. By default Bluetooth starts only for an explicit
+  families, including Voice PE. By default the radio and host start only for an explicit
   device scan or a device operation; discovery times out and pauses during listening,
   thinking, and playback. One active connection, such as Meshtastic, keeps the
   radio enabled until disconnected. Saved bonds remain in NVS and do not start
   scanning. The proxy supports services, reads, writes, notifications, and secure
   six-digit PIN pairing. Bluetooth and Wi-Fi share airtime; enabling Bluetooth
   does not disconnect Wi-Fi. Broadcast-only sensors need opt-in continuous scanning.
-  Discovery trees and request buffers use PSRAM, while the Bluetooth host task
-  retains an internal stack for flash/NVS operations. Failed radio startup leaves
-  voice service available.
+  Discovery trees and request buffers use PSRAM, while the Bluetooth host and
+  proxy retain reserved internal stacks for flash/NVS operations. Controller memory
+  is allocated before USB, Wi-Fi and Sendspin, with the radio disabled, so a late
+  BLE request cannot exhaust the controller's required internal DMA memory.
+  Ordinary heap allocations prefer PSRAM. Failed radio startup leaves voice
+  service available.
 
 Continuous Bluetooth scanning is **off by default**. In Tater's global satellite
 settings or the Home Assistant bridge's Voice Defaults, enable **Continuous

@@ -9,6 +9,7 @@
 #include "board.h"
 #include "cJSON.h"
 #include "esp_core_dump.h"
+#include "esp_app_desc.h"
 #include "esp_crt_bundle.h"
 #include "esp_err.h"
 #include "esp_heap_caps.h"
@@ -44,6 +45,20 @@
 #include "wake_engine.h"
 
 static const char *TAG = "tater_proto";
+#if !TATER_BOARD_ATOM_ECHO
+static char s_boot_internal_heap[384];
+
+void tater_protocol_record_boot_heap(const char *phase)
+{
+    size_t used = strlen(s_boot_internal_heap);
+    snprintf(s_boot_internal_heap + used, sizeof(s_boot_internal_heap) - used,
+        "%s%s=%u/%u", used ? ";" : "", phase,
+        (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+        (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA));
+}
+#else
+void tater_protocol_record_boot_heap(const char *phase) { (void)phase; }
+#endif
 
 #if TATER_BOARD_ATOM_ECHO
 // Keep each 640-byte PCM message in one frame. A small receive buffer still
@@ -3672,7 +3687,7 @@ void tater_protocol_start(void)
 
 #if CONFIG_TATER_USB_ETHERNET
     if (!s_ws_lifecycle_lock
-        || xTaskCreate(network_monitor_task, "tater_net", 4096, NULL, 4, NULL) != pdPASS) {
+        || create_transient_task(network_monitor_task, "tater_net", 4096, NULL, 4, NULL) != pdPASS) {
         ESP_LOGE(TAG, "network monitor unavailable; transport will use normal socket recovery");
     }
 #endif
@@ -3856,6 +3871,18 @@ void tater_protocol_send_status(const char *state)
     }
     cJSON_AddNumberToObject(payload, "uptime_s", (int)(esp_timer_get_time() / 1000000LL));
     cJSON_AddNumberToObject(payload, "free_heap", esp_get_free_heap_size());
+#if !TATER_BOARD_ATOM_ECHO
+    cJSON_AddStringToObject(payload, "boot_internal_heap", s_boot_internal_heap);
+    char firmware_sha256[65];
+    const esp_app_desc_t *app = esp_app_get_description();
+    const char *hex = "0123456789abcdef";
+    for (size_t i = 0; i < sizeof(app->app_elf_sha256); ++i) {
+        firmware_sha256[2 * i] = hex[app->app_elf_sha256[i] >> 4];
+        firmware_sha256[2 * i + 1] = hex[app->app_elf_sha256[i] & 15];
+    }
+    firmware_sha256[64] = '\0';
+    cJSON_AddStringToObject(payload, "firmware_elf_sha256", firmware_sha256);
+#endif
     cJSON_AddNumberToObject(
         payload,
         "free_internal_heap",
