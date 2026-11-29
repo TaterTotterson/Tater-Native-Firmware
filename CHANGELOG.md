@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.8.5
+
+- Recover 4 KiB of internal RAM on USB Ethernet boots by placing the USB host
+  event-task stack in PSRAM while retaining separate DMA transfer buffers.
+- Safely clean up failed SPI DMA buffer setup without copying unreceived data
+  or freeing borrowed buffers. Pad Satellite1's SPI scratch buffers for the SDK's
+  word-rounded copies while preserving existing wire lengths.
+- Honor downloaded wake sounds on ReSpeaker and original Atom Echo instead of
+  allowing the reduced built-in sound catalog to replace `custom_url` selections.
+- Limit S3 crash snapshots to the crashed task and seven peers for the 64 KiB
+  partition, and store the full ELF hash for reliable firmware matching.
+- Add SPI DMA failure/alignment and board-profile wake-sound regression coverage.
+  Link the README to the Tater Wake Words library, and document S3 Box's setup
+  reset options and the side USB-C port required for PoE Ethernet.
+
 ## 0.8.4
 
 - Write remote wake-model and sound caches in bounded chunks so SPIFFS can

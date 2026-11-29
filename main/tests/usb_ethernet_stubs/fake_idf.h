@@ -14,6 +14,8 @@
 #define ESP_EVENT_ANY_ID -1
 #define portMAX_DELAY UINT32_MAX
 #define pdPASS 1
+#define MALLOC_CAP_SPIRAM (1U << 0)
+#define MALLOC_CAP_8BIT (1U << 1)
 #define pdMS_TO_TICKS(x) (x)
 #define portMUX_INITIALIZER_UNLOCKED 0
 #define portENTER_CRITICAL(x) ((void)(x))
@@ -62,7 +64,7 @@ esp_err_t esp_netif_attach(esp_netif_t *, void *);
 bool usb_serial_jtag_is_connected(void);
 const char *esp_err_to_name(esp_err_t);
 void vTaskDelay(uint32_t);
-int xTaskCreatePinnedToCore(void (*)(void *), const char *, uint32_t, void *, unsigned, void *, int);
+int xTaskCreatePinnedToCoreWithCaps(void (*)(void *), const char *, uint32_t, void *, unsigned, void *, int, unsigned);
 esp_err_t usb_host_install(const usb_host_config_t *);
 esp_err_t usb_host_uninstall(void);
 esp_err_t usb_host_lib_handle_events(uint32_t, uint32_t *);

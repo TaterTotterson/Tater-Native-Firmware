@@ -104,7 +104,9 @@ CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y
 CONFIG_ESP_COREDUMP_DATA_FORMAT_ELF=y
 CONFIG_ESP_COREDUMP_CHECKSUM_CRC32=y
 CONFIG_ESP_COREDUMP_CHECK_BOOT=y
-CONFIG_ESP_COREDUMP_MAX_TASKS_NUM=32
+# Include the crashed task and seven peers within the 64 KiB dump partition.
+CONFIG_ESP_COREDUMP_MAX_TASKS_NUM=8
+CONFIG_APP_RETRIEVE_LEN_ELF_SHA=64
 
 # Native satellite media playback. Keep this intentionally narrow; WAV is
 # handled by our streamer, and MP3/FLAC use Espressif's on-device decoders.

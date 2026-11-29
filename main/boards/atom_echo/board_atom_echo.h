@@ -6,7 +6,7 @@
 #define TATER_BOARD_DISPLAY_NAME "M5Stack Atom Echo"
 #define TATER_DEVICE_ID_PREFIX "atomecho"
 #define TATER_DEFAULT_DEVICE_NAME "Tater Atom Echo"
-#define TATER_FIRMWARE_VERSION "native-atom-echo-0.8.4"
+#define TATER_FIRMWARE_VERSION "native-atom-echo-0.8.5"
 
 #define TATER_MIC_I2S_WS GPIO_NUM_33
 #define TATER_MIC_I2S_DIN GPIO_NUM_23

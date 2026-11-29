@@ -13,6 +13,8 @@ The adapter supplies both 5 V power and Ethernet data over USB. A compatible
 PoE switch/injector powers it; its separate power input can also power the adapter.
 Use the board's **ESP32 USB port** (the XIAO USB port on ReSpeaker), not a
 separate XMOS USB audio port.
+On S3 Box, use the **side USB-C port on the main unit**. The dock's USB-C port
+supplies power only and cannot carry Ethernet data.
 
 The current firmware accepts only USB VID:PID **`0bda:8152`**, selecting its
 **CDC-ECM configuration 2**. Other powered RTL8152 adapters exposing that same

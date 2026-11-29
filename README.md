@@ -546,6 +546,9 @@ For ReSpeaker XVF3800, the mute switch can also trigger setup reset: toggle it
 8 times within the reset window, then leave mute on for 5 seconds. Tater setup
 reset and USB recovery remain available.
 
+S3 Box does not currently implement the physical setup-reset gesture. Use
+Tater's setup-mode command while connected, or USB recovery when disconnected.
+
 ### Bench Testing Unpaired Devices
 
 Unpaired native satellites are rejected by default. For bench testing only, set:

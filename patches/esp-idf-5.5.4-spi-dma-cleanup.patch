@@ -1,0 +1,29 @@
+--- a/spi_master.c
++++ b/spi_master.c
+@@ -1172,7 +1172,7 @@
+ 
+     // copy data from temporary DMA-capable buffer back to trans_desc buffer and free the temporary one.
+     void *orig_rx_buffer = (trans_desc->flags & SPI_TRANS_USE_RXDATA) ? trans_desc->rx_data : trans_desc->rx_buffer;
+-    if (trans_buf->buffer_to_rcv != orig_rx_buffer) {
++    if (trans_buf->buffer_to_rcv && trans_buf->buffer_to_rcv != orig_rx_buffer) {
+         memcpy(orig_rx_buffer, trans_buf->buffer_to_rcv, (trans_desc->rxlength + 7) / 8);
+         free(trans_buf->buffer_to_rcv);
+     }
+@@ -1250,7 +1250,16 @@
+     return ESP_OK;
+ 
+ clean_up:
+-    uninstall_priv_desc(priv_desc);
++    /* Setup can fail before priv_desc receives the temporary buffers. No DMA
++     * receive has completed; free owned buffers without copying receive data. */
++    if (send_ptr != (void *)((trans_desc->flags & SPI_TRANS_USE_TXDATA) ? trans_desc->tx_data : trans_desc->tx_buffer)) {
++        free(send_ptr);
++    }
++    if (rcv_ptr != (void *)((trans_desc->flags & SPI_TRANS_USE_RXDATA) ? trans_desc->rx_data : trans_desc->rx_buffer)) {
++        free(rcv_ptr);
++    }
++    priv_desc->buffer_to_send = NULL;
++    priv_desc->buffer_to_rcv = NULL;
+     return ret;
+ }
+ 

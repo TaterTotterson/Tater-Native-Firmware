@@ -9,7 +9,7 @@ MAIN = Path(__file__).resolve().parents[1]
 with tempfile.TemporaryDirectory(prefix="tater-usb-ethernet-") as directory:
     root = Path(directory)
     shutil.copy2(MAIN / "tests/usb_ethernet_stubs/fake_idf.h", root / "fake_idf.h")
-    headers = ["sdkconfig.h", "mdns.h", "esp_err.h", "esp_event.h", "esp_intr_alloc.h", "esp_log.h",
+    headers = ["sdkconfig.h", "mdns.h", "esp_err.h", "esp_event.h", "esp_heap_caps.h", "esp_intr_alloc.h", "esp_log.h",
                "esp_netif.h", "esp_wifi.h", "driver/usb_serial_jtag.h", "freertos/FreeRTOS.h",
                "freertos/task.h", "iot_eth.h", "iot_eth_netif_glue.h", "iot_usbh_cdc.h",
                "iot_usbh_ecm.h", "usb/usb_host.h"]

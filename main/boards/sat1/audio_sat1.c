@@ -127,8 +127,12 @@ static spi_device_handle_t s_spi;
 static SemaphoreHandle_t s_i2c_mutex;
 static SemaphoreHandle_t s_spi_mutex;
 static SemaphoreHandle_t s_control_mutex;
-DMA_ATTR static uint8_t s_spi_tx_buffer[SAT1_XMOS_FLASH_PAGE_SIZE + 5];
-DMA_ATTR static uint8_t s_spi_rx_buffer[SAT1_XMOS_FLASH_PAGE_SIZE + 5];
+#define SAT1_SPI_MAX_TRANSFER_BYTES (SAT1_XMOS_FLASH_PAGE_SIZE + 5)
+/* The SDK rounds unaligned DMA copies to a word, even when the wire length
+ * remains shorter. Keep that padding within the allocated scratch buffers. */
+#define SAT1_SPI_DMA_BUFFER_BYTES ((SAT1_SPI_MAX_TRANSFER_BYTES + 3) & ~3)
+DMA_ATTR static uint8_t s_spi_tx_buffer[SAT1_SPI_DMA_BUFFER_BYTES];
+DMA_ATTR static uint8_t s_spi_rx_buffer[SAT1_SPI_DMA_BUFFER_BYTES];
 static bool s_speaker_ready;
 static bool s_speaker_enabled;
 static bool s_speaker_primed;
@@ -856,7 +860,7 @@ static esp_err_t spi_init(void)
      * polling FIFO is limited to 64 bytes, and splitting a flash command across
      * several driver transactions is not reliable. Use one DMA transaction
      * backed by dedicated internal buffers so CS stays asserted for the entire
-     * command without allocating transient bounce buffers for DoA reads.
+     * command. The SDK may still bounce transfers whose lengths are unaligned.
      */
     esp_err_t err = spi_bus_initialize(SAT1_SPI_HOST, &bus_cfg, SPI_DMA_CH_AUTO);
     if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
@@ -879,7 +883,7 @@ static esp_err_t spi_init(void)
     gpio_set_level(TATER_SAT1_SPI_CS, 1);
     ESP_RETURN_ON_ERROR(spi_bus_add_device(SAT1_SPI_HOST, &dev_cfg, &s_spi), TAG, "spi add device failed");
 
-    uint8_t warmup = 0;
+    uint32_t warmup = 0;
     spi_transaction_t warmup_tx = {
         .length = 8,
         .tx_buffer = &warmup,
@@ -897,7 +901,7 @@ static esp_err_t spi_init(void)
 
 static esp_err_t sat1_spi_transfer(uint8_t *buf, size_t len)
 {
-    if (!s_spi || !buf || len == 0 || len > sizeof(s_spi_tx_buffer)) {
+    if (!s_spi || !buf || len == 0 || len > SAT1_SPI_MAX_TRANSFER_BYTES) {
         return ESP_ERR_INVALID_ARG;
     }
     if (s_spi_mutex) {

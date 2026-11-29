@@ -1,7 +1,8 @@
-- **Native firmware 0.8.4** fixes BLE startup boot loops reported on Voice PE and Satellite1 and rebuilds all five Native targets.
-- Prepare the Bluetooth controller's internal DMA memory before USB, Wi-Fi and Sendspin. Keep its radio and host disabled until requested, reserve internal Bluetooth stacks for flash/NVS safety, and move ordinary allocations and LED/network-monitor stacks to PSRAM. Retain the audio receive buffers while reducing the Wi-Fi TX reserve.
-- Fix continuous scan startup and advertisement forwarding without a manual discovery session. Continuous BLE stays off by default, with existing global defaults and per-satellite overrides. Voice pauses, manual discovery and active GATT connections are preserved; room presence and movement tracking remain removed.
-- Reject unsafe Bluetooth startup without a retry loop, and add boot heap checkpoints, the full running firmware hash, and scanner lifecycle/memory regression checks.
-- Use bounded writes for large remote wake-model/sound caches and preload the selected remote sound again if cache recovery reformats storage.
-- Hardware-tested Voice PE and Satellite1 with repeated BLE on/off cycles, advertisement reception, voice pause/resume, manual discovery expiry/stop, and audio/Sendspin playback. Remote models, sounds and trainer captures were tested together with BLE enabled. All 39 host regression scripts pass.
-- Preserve the current wake models and XMOS firmware. Original Atom Echo retains its reduced no-BLE profile; its OTA hardware validation remains pending.
+- **Native firmware 0.8.5** improves USB Ethernet memory headroom, Satellite1 SPI safety, and downloaded wake sounds across the five Native targets.
+- Recover 4 KiB of internal RAM on USB Ethernet boots by moving the USB host event-task stack to PSRAM. DMA transfer buffers remain separate.
+- Fix SPI DMA allocation-failure cleanup and pad Satellite1's scratch buffers for the SDK's aligned copies, preserving existing transfer lengths.
+- Play the selected downloaded wake sound on ReSpeaker and original Atom Echo instead of substituting a built-in cue from their reduced sound catalogs.
+- Reduce S3 crash snapshots for their 64 KiB partition and record the full firmware ELF hash for accurate crash matching.
+- Add SPI DMA failure/alignment and board-profile sound regressions. All 41 host regression scripts, 11 release-packaging tests, and three Satellite1 direction-display tests pass.
+- Include the Bluetooth startup and remote-cache fixes from 0.8.4. Continuous BLE remains off by default, with global defaults and per-satellite overrides; room presence and movement tracking remain removed.
+- Preserve the current wake models and XMOS firmware. Link the README to the Tater Wake Words library and clarify S3 Box setup reset and its side USB-C port for PoE Ethernet. Original Atom Echo retains its reduced no-BLE profile; its OTA hardware validation remains pending.

@@ -136,3 +136,8 @@ endif()
 if(CONFIG_TATER_USB_ETHERNET AND TARGET __idf_lwip)
     include("${CMAKE_SOURCE_DIR}/cmake/UsbEthernetIpv4Route.cmake")
 endif()
+
+# Keep SPI DMA allocation failures recoverable without modifying the shared SDK.
+if(TARGET __idf_esp_driver_spi)
+    include("${CMAKE_SOURCE_DIR}/cmake/SpiDmaCleanup.cmake")
+endif()

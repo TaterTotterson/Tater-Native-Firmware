@@ -60,7 +60,8 @@ static const tater_wake_sound_asset_t s_assets[] = {
 
 const tater_wake_sound_asset_t *tater_wake_sound_asset_lookup(const char *id)
 {
-    if (!id || id[0] == '\0' || strcmp(id, "no_sound") == 0 || strcmp(id, "custom") == 0) {
+    if (!id || id[0] == '\0' || strcmp(id, "no_sound") == 0 ||
+            strcmp(id, "custom") == 0 || strcmp(id, "custom_url") == 0) {
         return NULL;
     }
     if (strcmp(id, "default") == 0) {

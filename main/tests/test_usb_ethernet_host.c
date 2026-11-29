@@ -55,9 +55,10 @@ esp_err_t esp_netif_attach(esp_netif_t *netif, void *glue)
 bool usb_serial_jtag_is_connected(void)
 { return fails("console") || (fails("late_console") && delays > 10); }
 void vTaskDelay(uint32_t ms) { (void)ms; ++delays; }
-int xTaskCreatePinnedToCore(void (*fn)(void *), const char *name, uint32_t stack, void *arg, unsigned priority, void *handle, int core)
+int xTaskCreatePinnedToCoreWithCaps(void (*fn)(void *), const char *name, uint32_t stack, void *arg, unsigned priority, void *handle, int core, unsigned caps)
 {
     (void)fn; (void)name; (void)stack; (void)arg; (void)priority; (void)handle; (void)core;
+    assert(caps == (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (fails("task")) return 0;
     ++task_count; return pdPASS;
 }

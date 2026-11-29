@@ -9,6 +9,7 @@
 
 #include "driver/usb_serial_jtag.h"
 #include "esp_event.h"
+#include "esp_heap_caps.h"
 #include "esp_intr_alloc.h"
 #include "esp_log.h"
 #include "esp_netif.h"
@@ -179,7 +180,10 @@ esp_err_t tater_usb_ethernet_start(void)
     eth_started = true;
     atomic_store(&s_status, "waiting_for_adapter");
     /* Start enumeration only after every driver, glue and event handler is ready. */
-    if (xTaskCreatePinnedToCore(usb_events_task, "tater_usb_host", 4096, NULL, 6, NULL, 0) != pdPASS) {
+    /* Enumeration/event handling does not write flash; transfers retain their
+     * separate DMA buffers. Leave internal RAM available for BLE and audio. */
+    if (xTaskCreatePinnedToCoreWithCaps(usb_events_task, "tater_usb_host", 4096,
+            NULL, 6, NULL, 0, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
         err = ESP_ERR_NO_MEM;
         goto fail;
     }
