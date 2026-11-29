@@ -23,6 +23,7 @@ def function(signature):
 PLATFORM = r'''
 #include <algorithm>
 #include <cassert>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
