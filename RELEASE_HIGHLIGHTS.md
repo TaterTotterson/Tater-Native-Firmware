@@ -1,5 +1,6 @@
-- **Native firmware 0.8.2** rebuilds Voice PE, Satellite1, ReSpeaker XVF3800, ESP32-S3-BOX-3 and the experimental original M5Stack Atom Echo.
-- Restore optional continuous BLE advertisement scanning on supported ESP32-S3 boards. Keep it off by default and expose it through updated Tater and Home Assistant bridge controllers, with global defaults and per-satellite overrides.
-- Reuse the existing scanner and forwarding path, pause for voice activity, preserve manual discovery and active GATT connections, and stop continuous scanning when the controller disconnects. Saved bonds do not enable scanning.
-- Keep Tater room presence and movement tracking removed. The original Atom Echo keeps its reduced profile without BLE; document its native OTA and ESP32/4 MB USB recovery support.
-- Preserve the current wake models, Voice PE XMOS 1.3.4 and Satellite1 XMOS 1.2.0-dev.13. Physical BLE coverage/latency and Atom OTA testing remain pending.
+- **Native firmware 0.8.3** fixes BLE startup boot loops reported on Voice PE and Satellite1 and rebuilds all five Native targets.
+- Prepare the Bluetooth controller's internal DMA memory before USB, Wi-Fi and Sendspin. Keep its radio and host disabled until requested, reserve internal Bluetooth stacks for flash/NVS safety, and move ordinary allocations and LED/network-monitor stacks to PSRAM. Retain the audio receive buffers while reducing the Wi-Fi TX reserve.
+- Fix continuous scan startup and advertisement forwarding without a manual discovery session. Continuous BLE stays off by default, with existing global defaults and per-satellite overrides. Voice pauses, manual discovery and active GATT connections are preserved; room presence and movement tracking remain removed.
+- Reject unsafe Bluetooth startup without a retry loop, and add boot heap checkpoints, the full running firmware hash, and scanner lifecycle/memory regression checks.
+- Hardware-tested Voice PE and Satellite1 with repeated BLE on/off cycles, advertisement reception, voice pause/resume, manual discovery expiry/stop, and short audio playback followed by continuous scanning without resets. All five targets build and all 38 host regression scripts pass.
+- Preserve the current wake models and XMOS firmware. Original Atom Echo retains its reduced no-BLE profile; its OTA hardware validation remains pending.
