@@ -717,6 +717,12 @@ XMOS firmware version.
 
 ## License and trademarks
 
+The on-device wake verifier uses a compressed int8 adaptation of Michael Hansen
+and Rhasspy's U.S. English Kaldi acoustic model. Tater supplies the speaker
+adapter and phrase-specific verifier profiles.
+[Upstream acoustic model](https://github.com/rhasspy/en-us_kaldi-rhasspy) ·
+[Retained Rhasspy MIT license](main/room_verifier/LICENSE-Rhasspy.txt)
+
 This project is licensed under the [GNU Affero General Public License v3.0](LICENSE).
 
 The Tater name and logo are governed by the [Tater Trademark Policy](TRADEMARKS.md).\n
