@@ -2916,6 +2916,9 @@ static void send_hello(void)
     cJSON_AddBoolToObject(caps, "wake_boundary", true);
     cJSON_AddNumberToObject(caps, "wake_boundary_version", 1);
     cJSON_AddNumberToObject(caps, "wake_bundle_version", 4);
+#if defined(TATER_ROOM_VERIFIER_ENABLED)
+    cJSON_AddNumberToObject(caps, "wake_bundle_verifier_version", 1);
+#endif
     cJSON_AddBoolToObject(caps, "live_settings", true);
     cJSON_AddBoolToObject(caps, "identity_update", true);
     cJSON_AddBoolToObject(caps, "setup_mode", true);

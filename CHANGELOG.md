@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.0
+
+- **On-device wake verification.** Satellite1, Voice PE, ReSpeaker XVF3800 and ESP32-S3-BOX-3 can now check the wake phrase locally after microWakeWord triggers, helping block false wakes from similar phrases, TV audio and room noise.
+- **Updated built-in Hey Tater.** The four verifier-capable boards ship the v13 microWakeWord detector, wake boundary and verifier profile together.
+- **Trainer wake bundles.** The satellite uses a compatible verifier and boundary when the selected bundle provides them. Existing bundles continue to load. The verifier reports **Off** when the selected bundle has no verifier.
+- **First-use setup.** These boards download and verify the shared acoustic files on first use, then reuse a local cache. Wake detection continues while the verifier is unavailable. The original M5Stack Atom Echo stays on 0.8.5 with its existing microWakeWord and boundary.
+- **Tater and Home Assistant bridge.** Keep your offloaded STT wake check enabled until the satellite shows **Enforcing** under **On-device wake verification**. You can then turn off the offloaded STT check to verify wake words entirely on the satellite.
+
 ## S3 Box 0.8.5-rev3
 
 - Add Echo-compatible Companion Display discovery and direct HTTP notification

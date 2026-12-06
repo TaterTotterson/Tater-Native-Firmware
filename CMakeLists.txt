@@ -1,10 +1,23 @@
 cmake_minimum_required(VERSION 3.16)
 
+set(TATER_VERSION_HEADER_atom_echo "atom_echo/board_atom_echo.h")
+set(TATER_VERSION_HEADER_respeaker_xvf3800 "respeaker_xvf3800/board_respeaker_xvf3800.h")
+set(TATER_VERSION_HEADER_s3_box "s3_box/board_s3_box.h")
+set(TATER_VERSION_HEADER_sat1 "sat1/board_sat1.h")
+set(TATER_VERSION_HEADER_voicepe "voice_pe/board_voice_pe.h")
+set(TATER_VERSION_HEADER "${TATER_VERSION_HEADER_${TATER_NATIVE_BUILD_ENV}}")
+if(TATER_VERSION_HEADER)
+    set(TATER_VERSION_HEADER "${CMAKE_CURRENT_SOURCE_DIR}/main/boards/${TATER_VERSION_HEADER}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${TATER_VERSION_HEADER}")
+    file(STRINGS "${TATER_VERSION_HEADER}" TATER_VERSION_LINE REGEX "^#define TATER_FIRMWARE_VERSION ")
+    if(NOT TATER_VERSION_LINE MATCHES "\"([^\"]+)\"")
+        message(FATAL_ERROR "Missing TATER_FIRMWARE_VERSION in ${TATER_VERSION_HEADER}")
+    endif()
+    set(PROJECT_VER "${CMAKE_MATCH_1}")
+endif()
+
 if(TATER_NATIVE_BUILD_ENV STREQUAL "atom_echo")
     set(SDKCONFIG_DEFAULTS "${CMAKE_SOURCE_DIR}/sdkconfig.atom_echo.defaults")
-    file(STRINGS "${CMAKE_SOURCE_DIR}/main/boards/atom_echo/board_atom_echo.h" ATOM_VERSION_LINE
-        REGEX "^#define TATER_FIRMWARE_VERSION ")
-    string(REGEX REPLACE ".*\"([^\"]+)\".*" "\\1" PROJECT_VER "${ATOM_VERSION_LINE}")
 elseif(TATER_NATIVE_BUILD_ENV STREQUAL "s3_box")
     set(SDKCONFIG_DEFAULTS
         "${CMAKE_SOURCE_DIR}/sdkconfig.defaults"
@@ -12,6 +25,10 @@ elseif(TATER_NATIVE_BUILD_ENV STREQUAL "s3_box")
 endif()
 
 option(TATER_USB_ETHERNET "Build RTL8152 USB Ethernet support" OFF)
+set(TATER_ROOM_VERIFIER_ENABLED OFF)
+if(TATER_NATIVE_BUILD_ENV MATCHES "^(sat1|voicepe|respeaker_xvf3800|s3_box)$")
+    set(TATER_ROOM_VERIFIER_ENABLED ON)
+endif()
 if(TATER_USB_ETHERNET)
     if(NOT SDKCONFIG_DEFAULTS)
         set(SDKCONFIG_DEFAULTS "${CMAKE_SOURCE_DIR}/sdkconfig.defaults")
@@ -24,6 +41,11 @@ if(TATER_NATIVE_BUILD_ENV STREQUAL "atom_echo")
     idf_build_set_property(DEPENDENCIES_LOCK "${CMAKE_SOURCE_DIR}/dependencies.atom_echo.lock")
 endif()
 project(tater_native_satellite)
+
+if(TATER_ROOM_VERIFIER_ENABLED)
+    include("${CMAKE_SOURCE_DIR}/cmake/RoomVerifierConvScratch.cmake")
+    target_compile_options(__idf_espressif__esp-nn PRIVATE -O3)
+endif()
 
 if(TATER_NATIVE_BUILD_ENV STREQUAL "atom_echo")
     # The original ESP32 has no S3 vector instructions. Optimize the hot

@@ -160,21 +160,30 @@ Ethernet requires a new boot through the adapter. Read the
 start of commands spoken immediately after the wake word, such as
 “Hey Tater, turn on the lights.”
 
-**Recommended wake setup:** these ESP32-S3 satellites use microWakeWord only.
-Enable **STT wake verification** in Tater or the Home Assistant bridge for
-false-wake prevention. The configured STT service checks the wake phrase.
+**On-device wake verification:** SAT1, Voice PE, ReSpeaker XVF3800, and S3 Box
+include the tested Hey Tater detector, boundary, and verifier. A matching verifier
+in a custom wake bundle is used when the bundle server serves its profile. The
+satellite checks the phrase after microWakeWord triggers. The boundary still
+handles the start of the command.
 
-For a fully on-device option, supported [Linux satellites](https://github.com/TaterTotterson/Tater-Linux-Satellite),
+The shared acoustic model is downloaded on first use and cached when storage
+allows. Wake detection continues while the verifier is unavailable. Devices with the SAT1 or Voice PE test partition can reuse its model.
+The four boards keep their existing OTA layouts. Check `wake_engine.room_verifier`
+for the verifier's readiness and score. When local verification is active, the
+offloaded STT wake check in Tater or Home Assistant is optional. Atom Echo
+continues to support microWakeWord and the wake boundary.
+
+Supported [Linux satellites](https://github.com/TaterTotterson/Tater-Linux-Satellite),
 [Echo satellites](https://github.com/TaterTotterson/Tater-Echo-Firmware),
 and [SAT1 RPi satellites](https://github.com/TaterTotterson/Tater-SAT1-RPi)
-offer **dual mode: MWW + OWW or MWW + NWW**. Both detectors must agree on the
-same wake phrase. Dual mode is recommended on hardware that supports it.
+offer dual mode with MWW + OWW or MWW + NWW. Both detectors must agree on
+the same wake phrase.
 
 - Local embedded `hey_tater` microWakeWord model
 - Embedded alarm-only `stop` model that is active only while a timer rings
 - Custom microWakeWord `.json` and `.tflite` URL support with persistent cache
-- Wake sensitivity that adjusts the effective detection threshold, plus
-  environment profile, threshold, and sliding-window settings
+- Wake sensitivity and environment settings adjust detection. A matching
+  verifier profile supplies the base threshold and sliding window.
 - Optional low-latency Tater STT wake verification in observe or enforce mode,
   with fail-open handling if verification is unavailable or times out
 - Wake verification uses an allocation-free timeout deadline, so limited

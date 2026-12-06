@@ -1,5 +1,10 @@
 #include "wake_engine.h"
 
+#if defined(TATER_ROOM_VERIFIER_ENABLED)
+#include "room_verifier/observe.h"
+#include "room_verifier/assets.h"
+#endif
+
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -37,6 +42,9 @@ extern "C" {
 #include "frontend.h"
 #include "frontend_util.h"
 #include "native_settings.h"
+#if defined(TATER_ROOM_VERIFIER_ENABLED)
+#include "network_manager.h"
+#endif
 #include "ota_update.h"
 #include "playback.h"
 #include "tater_protocol.h"
@@ -125,6 +133,10 @@ constexpr char kCaptureUploadPath[] = "/api/upload_captured_audio_raw";
 constexpr char kWakeModelCacheMetaPath[] = "/spiffs/wake_model.json";
 constexpr char kWakeModelCacheDataPath[] = "/spiffs/wake_model.tflite";
 constexpr char kWakeBoundaryCacheDataPath[] = "/spiffs/wake_boundary.tflite";
+#if defined(TATER_ROOM_VERIFIER_ENABLED)
+constexpr char kWakeVerifierCachePath[] = "/spiffs/wake_verifier.json";
+constexpr float kTrainedBoundaryThreshold = 0.60f;
+#endif
 constexpr char kWakeSoundCacheMetaPath[] = "/spiffs/wake_sound.json";
 constexpr char kWakeSoundCacheDataPath[] = "/spiffs/wake_sound.wav";
 
@@ -159,6 +171,13 @@ struct DownloadedWakeModel {
     int boundary_search_before_ms;
     int boundary_search_after_ms;
     int boundary_endpoint_offset_ms;
+#if defined(TATER_ROOM_VERIFIER_ENABLED)
+    char verifier_url[256];
+    char verifier_sha256[65];
+    size_t verifier_size;
+    tater_verifier::Profile *verifier_profile;
+    bool refresh_verifier;
+#endif
 };
 
 struct DownloadedWakeModelDeleter {
@@ -167,6 +186,9 @@ struct DownloadedWakeModelDeleter {
         if (model) {
             free_custom_model_bytes(model->data);
             free_custom_model_bytes(model->boundary_data);
+#if defined(TATER_ROOM_VERIFIER_ENABLED)
+            heap_caps_free(model->verifier_profile);
+#endif
             heap_caps_free(model);
         }
     }
@@ -282,6 +304,13 @@ int s_boundary_endpoint_offset_ms = kBoundaryDefaultEndpointOffsetMs;
 uint8_t *s_active_custom_boundary_data = nullptr;
 size_t s_active_custom_boundary_size = 0;
 uint64_t s_last_detection_sample = 0;
+#if defined(TATER_ROOM_VERIFIER_ENFORCE)
+constexpr int64_t kRoomVerifierTimeoutUs = 1500000;
+int64_t s_room_verifier_deadline_us = 0;
+uint64_t s_room_verifier_trigger_sample = 0;
+uint32_t s_room_verifier_settings_generation = 0;
+char s_room_verifier_wake_word[32] = "";
+#endif
 float s_last_boundary_score = 0.0f;
 int32_t s_last_boundary_offset_ms = 0;
 uint32_t s_boundary_estimates = 0;
@@ -330,6 +359,9 @@ char s_requested_custom_url[256] = "";
 char s_downloading_custom_url[256] = "";
 bool s_custom_download_running = false;
 bool s_custom_download_deferred_for_ota = false;
+#if defined(TATER_ROOM_VERIFIER_ENABLED)
+bool s_custom_cache_needs_verifier_refresh = false;
+#endif
 uint32_t s_custom_download_failures = 0;
 uint32_t s_custom_cache_hits = 0;
 uint32_t s_custom_cache_writes = 0;
@@ -660,7 +692,11 @@ bool configure_embedded_boundary()
     return configure_boundary_model_bytes(
         asset->data,
         static_cast<size_t>(asset->end - asset->data),
+#if defined(TATER_ROOM_VERIFIER_ENABLED)
+        kTrainedBoundaryThreshold,
+#else
         kBoundaryDefaultThreshold,
+#endif
         kBoundaryDefaultSearchBeforeMs,
         kBoundaryDefaultSearchAfterMs,
         kBoundaryDefaultEndpointOffsetMs
@@ -778,6 +814,9 @@ bool configure_wake_model(const tater_wake_model_asset_t *asset)
         static_cast<size_t>(asset->end - asset->data),
         nullptr
     );
+#if defined(TATER_ROOM_VERIFIER_ENABLED)
+    if (configured) tater_room_verifier::select_builtin(std::strcmp(asset->id, "hey_tater") == 0);
+#endif
     if (configured && std::strcmp(asset->id, "hey_tater") == 0) {
         uint8_t *old_boundary = s_active_custom_boundary_data;
         s_active_custom_boundary_data = nullptr;
@@ -842,6 +881,11 @@ bool configure_downloaded_wake_model(DownloadedWakeModel *model)
     }
     model->data = nullptr;
     model->size = 0;
+#if defined(TATER_ROOM_VERIFIER_ENABLED)
+    tater_room_verifier::select_profile(model->verifier_profile, model->id);
+    model->verifier_profile = nullptr;
+    s_custom_cache_needs_verifier_refresh = model->refresh_verifier;
+#endif
 
     uint8_t *old_boundary = s_active_custom_boundary_data;
     s_active_custom_boundary_data = nullptr;
@@ -1313,6 +1357,11 @@ uint8_t score_to_raw(float score)
 size_t normalized_score_window(const tater_live_settings_t *settings)
 {
     size_t window = settings ? settings->wake_sliding_window : 5;
+#if defined(TATER_ROOM_VERIFIER_ENABLED)
+    uint8_t verifier_window = 0;
+    float threshold = 0.0f;
+    if (tater_room_verifier::detector_policy(&threshold, &verifier_window)) window = verifier_window;
+#endif
     if (window < 1) {
         return 1;
     }
@@ -1510,6 +1559,11 @@ void append_capture_audio(const int16_t *pcm, size_t sample_count)
 {
     const tater_live_settings_t *settings = tater_live_settings_get();
     bool boundary_capture = s_boundary_ready;
+#if defined(TATER_ROOM_VERIFIER_ENABLED)
+    constexpr bool room_verifier_capture = true;
+#else
+    constexpr bool room_verifier_capture = false;
+#endif
 #if TATER_BOARD_ATOM_ECHO
     if (s_atom_playback_hold.load()
             || (!s_setup_diagnostics && !tater_protocol_can_start_local_wake())) return;
@@ -1520,7 +1574,8 @@ void append_capture_audio(const int16_t *pcm, size_t sample_count)
     if (tater_protocol_voice_active()) return;
     boundary_capture = s_atom_boundary_validated;
 #endif
-    if ((!boundary_capture && !capture_settings_enabled(settings)) || !pcm || sample_count == 0 || !ensure_capture_ring()) {
+    if ((!boundary_capture && !room_verifier_capture && !capture_settings_enabled(settings))
+        || !pcm || sample_count == 0 || !ensure_capture_ring()) {
         return;
     }
     if (s_capture_ring_lock) {
@@ -1590,7 +1645,8 @@ uint8_t *snapshot_capture_audio(size_t *out_byte_count)
 int16_t *snapshot_capture_audio_tail(
     size_t requested_samples,
     size_t *out_sample_count,
-    uint64_t *out_end_sample = nullptr
+    uint64_t *out_end_sample = nullptr,
+    uint64_t end_sample = UINT64_MAX
 )
 {
     if (out_sample_count) {
@@ -1609,13 +1665,16 @@ int16_t *snapshot_capture_audio_tail(
     if (s_capture_ring_lock) {
         xSemaphoreTake(s_capture_ring_lock, portMAX_DELAY);
     }
-    if (s_capture_ring_count < (size_t)(kAudioSampleRate / 2)) {
+    end_sample = std::min(end_sample, s_capture_ring_end_sample);
+    const uint64_t oldest = s_capture_ring_end_sample - s_capture_ring_count;
+    if (end_sample < oldest + (size_t)(kAudioSampleRate / 2)) {
         if (s_capture_ring_lock) {
             xSemaphoreGive(s_capture_ring_lock);
         }
         return nullptr;
     }
-    size_t sample_count = std::min(requested_samples, s_capture_ring_count);
+    const size_t available = static_cast<size_t>(end_sample - oldest);
+    size_t sample_count = std::min(requested_samples, available);
     int16_t *copy = static_cast<int16_t *>(
         heap_caps_malloc(sample_count * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
     );
@@ -1629,12 +1688,12 @@ int16_t *snapshot_capture_audio_tail(
         ESP_LOGW(TAG, "wake verifier snapshot alloc failed samples=%u", (unsigned)sample_count);
         return nullptr;
     }
-    size_t offset = s_capture_ring_count - sample_count;
+    size_t offset = available - sample_count;
     for (size_t i = 0; i < sample_count; i++) {
         copy[i] = capture_ring_sample((s_capture_ring_start + offset + i) % kCaptureBufferSamples);
     }
     if (out_end_sample) {
-        *out_end_sample = s_capture_ring_end_sample;
+        *out_end_sample = end_sample;
     }
     if (s_capture_ring_lock) {
         xSemaphoreGive(s_capture_ring_lock);
@@ -2037,7 +2096,7 @@ bool queue_atom_wake_audio(const tater_live_settings_t *settings, const char *ev
 bool queue_native_wake_audio(const tater_live_settings_t *settings, const char *event_type,
     const char *wake_word, bool verify, bool enforce, float maximum, float average,
     float cutoff, uint8_t active_windows, uint8_t minimum_windows,
-    const char *profile, float peak_cutoff, float rise, const char *history)
+    const char *profile, float peak_cutoff, float rise, const char *history, uint64_t end_sample = UINT64_MAX)
 {
     if (!settings || !settings->wake_audio_streaming || settings->wake_audio_streaming_version != 2) return false;
     bool capture = std::strcmp(event_type, "wake_detected") == 0
@@ -2050,14 +2109,18 @@ bool queue_native_wake_audio(const tater_live_settings_t *settings, const char *
     size_t samples = 0;
     int16_t *pcm = nullptr;
     if (capture) {
-        size_t bytes = 0;
-        pcm = reinterpret_cast<int16_t *>(snapshot_capture_audio(&bytes));
-        samples = bytes / sizeof(int16_t);
+        if (end_sample == UINT64_MAX) {
+            size_t bytes = 0;
+            pcm = reinterpret_cast<int16_t *>(snapshot_capture_audio(&bytes));
+            samples = bytes / sizeof(int16_t);
+        } else {
+            pcm = snapshot_capture_audio_tail(kCaptureBufferSamples, &samples, nullptr, end_sample);
+        }
         if (!pcm) { ++s_capture_upload_skipped; capture = false; }
     }
     // Optional training must not turn a larger allocation failure into a
     // skipped STT check. Fall back to just the configured verification tail.
-    if (!pcm && verify) pcm = snapshot_capture_audio_tail(settings->wake_verifier_window_ms * 16U, &samples);
+    if (!pcm && verify) pcm = snapshot_capture_audio_tail(settings->wake_verifier_window_ms * 16U, &samples, nullptr, end_sample);
     if (!pcm) return false;
     tater_wake_audio_request_t request = {};
     request.sample_count = samples;
@@ -2110,7 +2173,8 @@ void queue_capture_upload(
     const char *detection_profile,
     float peak_probability_cutoff,
     float rise_score,
-    const char *probability_history
+    const char *probability_history,
+    uint64_t end_sample = UINT64_MAX
 )
 {
     const tater_live_settings_t *settings = tater_live_settings_get();
@@ -2157,7 +2221,15 @@ void queue_capture_upload(
     }
 
     size_t byte_count = 0;
-    uint8_t *pcm_data = snapshot_capture_audio(&byte_count);
+    uint8_t *pcm_data;
+    if (end_sample == UINT64_MAX) {
+        pcm_data = snapshot_capture_audio(&byte_count);
+    } else {
+        size_t samples = 0;
+        pcm_data = reinterpret_cast<uint8_t *>(
+            snapshot_capture_audio_tail(kCaptureBufferSamples, &samples, nullptr, end_sample));
+        byte_count = samples * sizeof(int16_t);
+    }
     if (!pcm_data || byte_count == 0) {
         set_capture_last_error("capture buffer empty");
         ESP_LOGW(TAG, "trainer capture skipped: capture buffer empty");
@@ -2370,6 +2442,51 @@ bool sha256_matches(const uint8_t *data, size_t size, const char *expected_hex)
     return strcasecmp(actual, expected_hex) == 0;
 }
 
+#if defined(TATER_ROOM_VERIFIER_ENABLED)
+tater_verifier::Profile *load_room_profile(const uint8_t *data, size_t size,
+        const DownloadedWakeModel &model)
+{
+    if (size != model.verifier_size || !model.verifier_sha256[0] || !model.model_sha256[0]
+        || !sha256_matches(data, size, model.verifier_sha256)) {
+        return nullptr;
+    }
+    auto *profile = static_cast<tater_verifier::Profile *>(heap_caps_malloc(
+        sizeof(tater_verifier::Profile), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (profile && !tater_verifier::parse_profile(data, size, model.model_sha256, profile)) {
+        heap_caps_free(profile);
+        return nullptr;
+    }
+    return profile;
+}
+
+void parse_room_profile_reference(const cJSON *entry, const char *json_url, DownloadedWakeModel *model)
+{
+    if (!entry) return;
+    const cJSON *type = cJSON_GetObjectItemCaseSensitive(entry, "type");
+    const cJSON *version = cJSON_GetObjectItemCaseSensitive(entry, "version");
+    const cJSON *file = cJSON_GetObjectItemCaseSensitive(entry, "model");
+    const cJSON *size = cJSON_GetObjectItemCaseSensitive(entry, "model_size_bytes");
+    const cJSON *sha = cJSON_GetObjectItemCaseSensitive(entry, "model_sha256");
+    const cJSON *detector = cJSON_GetObjectItemCaseSensitive(entry, "detector_sha256");
+    const cJSON *acoustic = cJSON_GetObjectItemCaseSensitive(entry, "acoustic_sha256");
+    if (!cJSON_IsString(type) || std::strcmp(type->valuestring, "phone_path_verifier") != 0
+        || !cJSON_IsNumber(version) || version->valuedouble != 1
+        || !cJSON_IsNumber(size) || !std::isfinite(size->valuedouble)
+        || size->valuedouble <= 0 || size->valuedouble > tater_verifier::kMaxProfileBytes
+        || size->valuedouble != size->valueint
+        || !cJSON_IsString(sha) || std::strlen(sha->valuestring) != 64
+        || !cJSON_IsString(detector) || strcasecmp(detector->valuestring, model->model_sha256) != 0
+        || !cJSON_IsString(acoustic) || std::strcmp(acoustic->valuestring, tater_verifier::kAcousticSha256) != 0
+        || !cJSON_IsString(file) || !ends_with(file->valuestring, ".json")
+        || !resolve_model_url(json_url, file->valuestring, model->verifier_url, sizeof(model->verifier_url))) {
+        ESP_LOGW(TAG, "wake bundle verifier reference invalid");
+        return;
+    }
+    std::snprintf(model->verifier_sha256, sizeof(model->verifier_sha256), "%s", sha->valuestring);
+    model->verifier_size = static_cast<size_t>(size->valueint);
+}
+#endif
+
 bool parse_wake_model_json(const char *json_url, const uint8_t *json_data, size_t json_size, DownloadedWakeModel *model)
 {
     if (!json_data || json_size == 0 || !model) {
@@ -2426,7 +2543,11 @@ bool parse_wake_model_json(const char *json_url, const uint8_t *json_data, size_
         }
         model->expected_model_size = static_cast<size_t>(model_size->valuedouble);
         std::snprintf(model->model_sha256, sizeof(model->model_sha256), "%s", model_sha->valuestring);
-
+#if defined(TATER_ROOM_VERIFIER_ENABLED)
+        if (schema_version->valuedouble == 4) {
+            parse_room_profile_reference(cJSON_GetObjectItemCaseSensitive(root, "wake_verifier"), json_url, model);
+        }
+#endif
         const cJSON *boundary = cJSON_GetObjectItem(root, "wake_boundary");
         if (cJSON_IsObject(boundary)) {
             const cJSON *type = cJSON_GetObjectItem(boundary, "type");
@@ -2499,7 +2620,11 @@ bool parse_wake_model_json(const char *json_url, const uint8_t *json_data, size_
     return true;
 }
 
-bool save_cached_custom_wake_model(const DownloadedWakeModel *model)
+bool save_cached_custom_wake_model(const DownloadedWakeModel *model
+#if defined(TATER_ROOM_VERIFIER_ENABLED)
+    , const uint8_t *profile_data
+#endif
+)
 {
 #if TATER_BOARD_ATOM_ECHO
     if (!model || !model->data || !model->size) return false;
@@ -2534,7 +2659,15 @@ bool save_cached_custom_wake_model(const DownloadedWakeModel *model)
     std::remove(kWakeModelCacheDataPath);
     std::remove(kWakeBoundaryCacheDataPath);
     std::remove(kWakeModelCacheMetaPath);
+#if defined(TATER_ROOM_VERIFIER_ENABLED)
+    std::remove(kWakeVerifierCachePath);
+#endif
     bool data_ok = write_cache_file_atomic(kWakeModelCacheDataPath, model->data, model->size);
+#if defined(TATER_ROOM_VERIFIER_ENABLED)
+    if (!data_ok && tater_room_verifier::evict_cached_assets()) {
+        data_ok = write_cache_file_atomic(kWakeModelCacheDataPath, model->data, model->size);
+    }
+#endif
     if (!data_ok) {
         ESP_LOGW(TAG, "wake model cache data write failed; formatting cache and retrying");
         if (tater_cache_format() == ESP_OK) {
@@ -2551,7 +2684,27 @@ bool save_cached_custom_wake_model(const DownloadedWakeModel *model)
     if (data_ok && model->has_boundary) {
         data_ok = model->boundary_data && model->boundary_size > 0
             && write_cache_file_atomic(kWakeBoundaryCacheDataPath, model->boundary_data, model->boundary_size);
+#if defined(TATER_ROOM_VERIFIER_ENABLED)
+        if (!data_ok && model->boundary_data && tater_room_verifier::evict_cached_assets()) {
+            data_ok = write_cache_file_atomic(kWakeBoundaryCacheDataPath, model->boundary_data, model->boundary_size);
+        }
+#endif
     }
+#if defined(TATER_ROOM_VERIFIER_ENABLED)
+    bool verifier_saved = false;
+    if (data_ok && model->verifier_profile && profile_data) {
+        verifier_saved = write_cache_file_atomic(kWakeVerifierCachePath, profile_data, model->verifier_size);
+        if (!verifier_saved && tater_room_verifier::evict_cached_assets()) {
+            verifier_saved = write_cache_file_atomic(kWakeVerifierCachePath, profile_data, model->verifier_size);
+        }
+        if (verifier_saved) {
+            cJSON_AddStringToObject(meta, "detector_sha256", model->model_sha256);
+            cJSON_AddStringToObject(meta, "verifier_sha256", model->verifier_sha256);
+            cJSON_AddNumberToObject(meta, "verifier_size", model->verifier_size);
+        }
+    }
+    cJSON_AddBoolToObject(meta, "verifier_checked", model->verifier_size == 0 || verifier_saved);
+#endif
     bool ok = data_ok && write_cache_json_atomic(kWakeModelCacheMetaPath, meta);
     cJSON_Delete(meta);
     if (ok) {
@@ -2629,6 +2782,24 @@ bool load_cached_custom_wake_model(const char *url)
         cached->boundary_search_after_ms = cJSON_IsNumber(search_after) ? search_after->valueint : kBoundaryDefaultSearchAfterMs;
         cached->boundary_endpoint_offset_ms = cJSON_IsNumber(endpoint_offset) ? endpoint_offset->valueint : 0;
     }
+#if defined(TATER_ROOM_VERIFIER_ENABLED)
+    // Use the older cached detector immediately, then refresh its bundle once
+    // this boot so upgrades discover the optional profile.
+    cached->refresh_verifier = !cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(meta, "verifier_checked"))
+        && !ends_with(url, ".tflite");
+    const cJSON *detector_sha = cJSON_GetObjectItemCaseSensitive(meta, "detector_sha256");
+    const cJSON *verifier_sha = cJSON_GetObjectItemCaseSensitive(meta, "verifier_sha256");
+    const cJSON *verifier_size = cJSON_GetObjectItemCaseSensitive(meta, "verifier_size");
+    if (cJSON_IsString(detector_sha) && std::strlen(detector_sha->valuestring) == 64
+        && cJSON_IsString(verifier_sha) && std::strlen(verifier_sha->valuestring) == 64
+        && cJSON_IsNumber(verifier_size) && verifier_size->valueint > 0
+        && static_cast<size_t>(verifier_size->valueint) <= tater_verifier::kMaxProfileBytes
+        && verifier_size->valuedouble == verifier_size->valueint) {
+        std::snprintf(cached->model_sha256, sizeof(cached->model_sha256), "%s", detector_sha->valuestring);
+        std::snprintf(cached->verifier_sha256, sizeof(cached->verifier_sha256), "%s", verifier_sha->valuestring);
+        cached->verifier_size = verifier_size->valueint;
+    }
+#endif
     cJSON_Delete(meta);
 
     if (!read_cache_file(kWakeModelCacheDataPath, kWakeDownloadedModelMaxBytes, false, &cached->data, &cached->size)) {
@@ -2655,6 +2826,17 @@ bool load_cached_custom_wake_model(const char *url)
             return false;
         }
     }
+#if defined(TATER_ROOM_VERIFIER_ENABLED)
+    if (cached->verifier_size && sha256_matches(cached->data, cached->size, cached->model_sha256)) {
+        uint8_t *profile_data = nullptr;
+        size_t size = 0;
+        if (read_cache_file(kWakeVerifierCachePath, tater_verifier::kMaxProfileBytes,
+                false, &profile_data, &size)) {
+            cached->verifier_profile = load_room_profile(profile_data, size, *cached);
+            heap_caps_free(profile_data);
+        }
+    }
+#endif
     const size_t model_size = cached->size;
     if (!configure_downloaded_wake_model(cached.get())) {
         s_custom_cache_failures++;
@@ -2722,8 +2904,13 @@ bool cached_wake_sound_save(const char *url, const uint8_t *data, size_t size)
     }
     cJSON_AddStringToObject(meta, "source_url", url);
     cJSON_AddNumberToObject(meta, "size", (double)size);
-    bool ok = write_cache_file_atomic(kWakeSoundCacheDataPath, data, size) &&
-        write_cache_json_atomic(kWakeSoundCacheMetaPath, meta);
+    bool data_ok = write_cache_file_atomic(kWakeSoundCacheDataPath, data, size);
+#if defined(TATER_ROOM_VERIFIER_ENABLED)
+    if (!data_ok && tater_room_verifier::evict_cached_assets()) {
+        data_ok = write_cache_file_atomic(kWakeSoundCacheDataPath, data, size);
+    }
+#endif
+    bool ok = data_ok && write_cache_json_atomic(kWakeSoundCacheMetaPath, meta);
     cJSON_Delete(meta);
     if (ok) {
         s_wake_sound_cache_writes++;
@@ -3611,7 +3798,8 @@ void poll_wake_verification_timeout()
 bool queue_wake_verification(
     const tater_live_settings_t *settings,
     const char *wake_word,
-    bool force_enforce
+    bool force_enforce,
+    [[maybe_unused]] uint64_t end_sample = UINT64_MAX
 )
 {
 #if TATER_BOARD_ATOM_ECHO
@@ -3628,7 +3816,7 @@ bool queue_wake_verification(
         return queue_native_wake_audio(settings, "wake_detected", wake_word, verify,
             verify && (force_enforce || std::strcmp(settings->wake_verifier_mode, "enforce") == 0),
             s_last_score, s_last_average, s_last_probability_threshold, s_last_active_window_count,
-            s_last_min_active_windows, s_last_detection_profile, s_last_peak_threshold, s_last_rise_score, history);
+            s_last_min_active_windows, s_last_detection_profile, s_last_peak_threshold, s_last_rise_score, history, end_sample);
     }
     if (!settings || (!force_enforce && std::strcmp(settings->wake_verifier_mode, "off") == 0)) {
         return false;
@@ -3638,7 +3826,7 @@ bool queue_wake_verification(
         (size_t)kAudioSampleRate * (size_t)settings->wake_verifier_window_ms
     ) / 1000U;
     size_t sample_count = 0;
-    int16_t *pcm = snapshot_capture_audio_tail(requested_samples, &sample_count);
+    int16_t *pcm = snapshot_capture_audio_tail(requested_samples, &sample_count, nullptr, end_sample);
     if (!pcm || sample_count == 0) {
         if (pcm) {
             heap_caps_free(pcm);
@@ -3795,7 +3983,13 @@ void queue_pending_custom_model(DownloadedWakeModel *model)
     if (s_pending_custom_model.boundary_data) {
         free_custom_model_bytes(s_pending_custom_model.boundary_data);
     }
+#if defined(TATER_ROOM_VERIFIER_ENABLED)
+    heap_caps_free(s_pending_custom_model.verifier_profile);
+#endif
     s_pending_custom_model = *model;
+#if defined(TATER_ROOM_VERIFIER_ENABLED)
+    model->verifier_profile = nullptr;
+#endif
     model->data = nullptr;
     model->size = 0;
     model->boundary_data = nullptr;
@@ -3822,6 +4016,9 @@ void wake_model_download_task(void *arg)
     uint8_t *json_data = nullptr;
     size_t json_size = 0;
     size_t downloaded_size = 0;
+#if defined(TATER_ROOM_VERIFIER_ENABLED)
+    uint8_t *profile_data = nullptr;
+#endif
     bool ok = false;
     bool deferred_for_ota = false;
 
@@ -3920,8 +4117,28 @@ void wake_model_download_task(void *arg)
             goto done;
         }
     }
+#if defined(TATER_ROOM_VERIFIER_ENABLED)
+    if (model.verifier_size) {
+        size_t profile_size = 0;
+        if (http_download_to_memory(model.verifier_url, tater_verifier::kMaxProfileBytes + 1,
+                false, &profile_data, &profile_size, &deferred_for_ota)) {
+            model.verifier_profile = load_room_profile(profile_data, profile_size, model);
+        }
+        if (deferred_for_ota) {
+            ok = false;
+            goto done;
+        }
+        if (!model.verifier_profile) {
+            ESP_LOGW(TAG, "wake model activating without the requested verifier");
+        }
+    }
+#endif
     downloaded_size = model.size + model.boundary_size;
-    (void)save_cached_custom_wake_model(&model);
+    (void)save_cached_custom_wake_model(&model
+#if defined(TATER_ROOM_VERIFIER_ENABLED)
+        , profile_data
+#endif
+    );
     queue_pending_custom_model(&model);
     set_last_error("wake model download ready");
     s_custom_download_deferred_for_ota = false;
@@ -3961,6 +4178,10 @@ done:
     if (model.boundary_data) {
         free_custom_model_bytes(model.boundary_data);
     }
+#if defined(TATER_ROOM_VERIFIER_ENABLED)
+    heap_caps_free(profile_data);
+    heap_caps_free(model.verifier_profile);
+#endif
     set_custom_download_running(false, "", request_generation);
 #if TATER_BOARD_ATOM_ECHO
     tater_wake_engine_finish_playback();
@@ -4007,9 +4228,13 @@ bool start_custom_wake_model_download(const char *url, bool force_download)
         set_last_error("custom wake url missing");
         return false;
     }
-    if (!force_download && s_ready && std::strcmp(s_active_model_source, "url") == 0 && std::strcmp(s_active_model_url, url) == 0) {
-        return true;
-    }
+    const bool active_url = s_ready && std::strcmp(s_active_model_source, "url") == 0
+        && std::strcmp(s_active_model_url, url) == 0;
+#if defined(TATER_ROOM_VERIFIER_ENABLED)
+    force_download = force_download || (active_url && s_custom_cache_needs_verifier_refresh
+        && tater_network_is_connected());
+#endif
+    if (!force_download && active_url) return true;
     if (!tater_background_download_allowed(tater_ota_is_running())) {
         if (!s_custom_download_deferred_for_ota) {
             ESP_LOGI(TAG, "wake model download queued until OTA completes url=%s", url);
@@ -4126,6 +4351,9 @@ bool start_custom_wake_model_download(const char *url, bool force_download)
 #endif
         return false;
     }
+#if defined(TATER_ROOM_VERIFIER_ENABLED)
+    if (active_url) s_custom_cache_needs_verifier_refresh = false;
+#endif
     set_last_error("wake model downloading");
     return s_ready;
 }
@@ -4401,13 +4629,15 @@ bool score_window_triggered(float score)
     }
 
     const tater_live_settings_t *settings = tater_live_settings_get();
-    size_t window = normalized_score_window(settings);
+    uint8_t window = static_cast<uint8_t>(normalized_score_window(settings));
+    const char *sensitivity = settings ? settings->wake_sensitivity : "normal";
+    const char *environment = settings ? settings->wake_environment : "balanced";
+    float cutoff = settings ? settings->wake_threshold : 0.97f;
+#if defined(TATER_ROOM_VERIFIER_ENABLED)
+    (void)tater_room_verifier::detector_policy(&cutoff, &window);
+#endif
     tater_wake_detection_policy_t policy = tater_wake_detection_policy_make(
-        settings ? settings->wake_sensitivity : "normal",
-        settings ? settings->wake_environment : "balanced",
-        settings ? settings->wake_threshold : 0.97f,
-        static_cast<uint8_t>(window)
-    );
+        sensitivity, environment, cutoff, window);
     float threshold = policy.probability_threshold;
     const char *profile = tater_wake_environment_name(policy.environment);
     std::snprintf(s_last_detection_profile, sizeof(s_last_detection_profile), "%s", profile);
@@ -4462,7 +4692,104 @@ bool score_window_triggered(float score)
     return detected;
 }
 
-void handle_feature_frame(const int8_t *feature)
+void dispatch_wake_detection(
+    const tater_live_settings_t *settings,
+    const char *wake_word,
+    [[maybe_unused]] const char *room_block_reason = nullptr,
+    uint64_t end_sample = UINT64_MAX
+)
+{
+    const float threshold = s_last_probability_threshold > 0.0f
+        ? s_last_probability_threshold
+        : (settings ? settings->wake_threshold : 0.97f);
+    char probability_history[128];
+    format_probability_history(probability_history, sizeof(probability_history));
+#if defined(TATER_ROOM_VERIFIER_ENFORCE)
+    if (room_block_reason) {
+        ESP_LOGI(TAG, "local wake blocked by room verifier: %s", room_block_reason);
+        tater_protocol_send_log("info", "local wake blocked by room verifier");
+        // Retain trainer collection for detector hits, including those blocked
+        // locally. Only accepted hits can reach STT or open a voice session.
+        if (settings && settings->wake_audio_streaming && settings->wake_audio_streaming_version == 2) {
+            (void)queue_native_wake_audio(settings, "wake_detected", wake_word, false, false,
+                s_last_score, s_last_average, threshold, s_last_active_window_count, s_last_min_active_windows,
+                s_last_detection_profile, s_last_peak_threshold, s_last_rise_score, probability_history, end_sample);
+            return;
+        }
+    } else
+#endif
+    {
+        ESP_LOGI(
+            TAG,
+            "wake detected score=%.3f avg=%.3f peak=%.3f threshold=%.3f profile=%s active=%u/%u rise=%.3f",
+            (double)s_last_score,
+            (double)s_last_average,
+            (double)s_last_peak,
+            (double)threshold,
+            s_last_detection_profile,
+            (unsigned)s_last_active_window_count,
+            (unsigned)s_last_min_active_windows,
+            (double)s_last_rise_score
+        );
+        tater_protocol_send_log("info", "local wake word detected");
+    }
+    queue_capture_upload("wake_detected", wake_word, s_last_score, s_last_average, threshold,
+        s_last_active_window_count, s_last_min_active_windows, s_last_detection_profile,
+        s_last_peak_threshold, s_last_rise_score, probability_history, end_sample);
+    if (room_block_reason) {
+        return;
+    }
+
+    bool verifier_queued = queue_wake_verification(settings, wake_word, s_last_verification_required, end_sample);
+    bool verifier_enforced = verifier_queued
+        && settings
+        && (
+            s_last_verification_required
+            || std::strcmp(settings->wake_verifier_mode, "enforce") == 0
+        );
+    if (TATER_BOARD_ATOM_ECHO || !verifier_enforced) {
+        start_wake_session(wake_word);
+    }
+}
+
+#if defined(TATER_ROOM_VERIFIER_ENFORCE)
+bool poll_room_verifier(const tater_live_settings_t *settings)
+{
+    if (!s_room_verifier_deadline_us) {
+        return false;
+    }
+    if (!settings || settings->wake_settings_generation != s_room_verifier_settings_generation
+        || !tater_live_settings_wake_enabled() || std::strcmp(settings->wake_engine, "micro_wake_word") != 0
+        || s_timer_stop_mode_requested || tater_ota_is_running() || !tater_protocol_can_start_local_wake()) {
+        s_room_verifier_deadline_us = 0;
+        s_boundary_reset_pending.store(true);
+        return true;
+    }
+
+    using tater_room_verifier::Result;
+    const Result result = tater_room_verifier::result();
+    const bool expired = esp_timer_get_time() >= s_room_verifier_deadline_us;
+    if (result == Result::Pending && !expired) {
+        return true;
+    }
+
+    s_room_verifier_deadline_us = 0;
+    const char *block_reason = nullptr;
+    if (expired) {
+        tater_room_verifier::record_timeout();
+        ESP_LOGW(TAG, "local wake verifier timed out; continuing wake");
+    } else if (result == Result::Reject) {
+        block_reason = "score below cutoff";
+    }
+    dispatch_wake_detection(settings, s_room_verifier_wake_word, block_reason, s_room_verifier_trigger_sample);
+    // The check can outlast cooldown. Discard detector history from before
+    // that gap before running inference on new frames.
+    s_boundary_reset_pending.store(true);
+    return true;
+}
+#endif
+
+void handle_feature_frame(const int8_t *feature, [[maybe_unused]] uint64_t frame_end_sample)
 {
     flush_pending_close_miss();
 
@@ -4546,56 +4873,29 @@ void handle_feature_frame(const int8_t *feature)
     }
 
     const char *wake_word = active_detection_wake_word(settings);
-    float threshold = s_last_probability_threshold > 0.0f
-        ? s_last_probability_threshold
-        : (settings ? settings->wake_threshold : 0.97f);
-    char probability_history[128];
-    format_probability_history(probability_history, sizeof(probability_history));
     clear_pending_close_miss();
     s_detection_count++;
-    int64_t trigger_time_us = esp_timer_get_time();
+    const int64_t trigger_time_us = esp_timer_get_time();
     s_cooldown_until_us = trigger_time_us + ((int64_t)s_last_cooldown_ms * 1000);
     s_last_detection_sample = s_audio_samples_seen;
-    ESP_LOGI(
-        TAG,
-        "wake detected score=%.3f avg=%.3f peak=%.3f threshold=%.3f profile=%s active=%u/%u rise=%.3f",
-        (double)s_last_score,
-        (double)s_last_average,
-        (double)s_last_peak,
-        (double)threshold,
-        s_last_detection_profile,
-        (unsigned)s_last_active_window_count,
-        (unsigned)s_last_min_active_windows,
-        (double)s_last_rise_score
-    );
-    tater_protocol_send_log("info", "local wake word detected");
-    queue_capture_upload(
-        "wake_detected",
-        wake_word,
-        s_last_score,
-        s_last_average,
-        threshold,
-        s_last_active_window_count,
-        s_last_min_active_windows,
-        s_last_detection_profile,
-        s_last_peak_threshold,
-        s_last_rise_score,
-        probability_history
-    );
-    bool verifier_queued = queue_wake_verification(
-        settings,
-        wake_word,
-        s_last_verification_required
-    );
-    bool verifier_enforced = verifier_queued
-        && settings
-        && (
-            s_last_verification_required
-            || std::strcmp(settings->wake_verifier_mode, "enforce") == 0
-        );
-    if (TATER_BOARD_ATOM_ECHO || !verifier_enforced) {
-        start_wake_session(wake_word);
+#if defined(TATER_ROOM_VERIFIER_ENABLED)
+    const auto result = tater_room_verifier::check(frame_end_sample);
+#if defined(TATER_ROOM_VERIFIER_ENFORCE)
+    if (result == tater_room_verifier::Result::Pending) {
+        // Keep capturing microphone PCM while the worker scores the trigger.
+        s_room_verifier_trigger_sample = frame_end_sample;
+        std::snprintf(s_room_verifier_wake_word, sizeof(s_room_verifier_wake_word), "%s", wake_word);
+        s_room_verifier_settings_generation = settings ? settings->wake_settings_generation : 0;
+        s_room_verifier_deadline_us = trigger_time_us + kRoomVerifierTimeoutUs;
+        return;
     }
+#else
+    (void)result;
+#endif
+    dispatch_wake_detection(settings, wake_word, nullptr, frame_end_sample);
+#else
+    dispatch_wake_detection(settings, wake_word);
+#endif
 }
 
 void process_audio_frontend(const int16_t *pcm, size_t sample_count)
@@ -4619,7 +4919,17 @@ void process_audio_frontend(const int16_t *pcm, size_t sample_count)
         }
         int8_t feature[kFeatureSize] = {0};
         if (convert_frontend_output(frontend_output, feature)) {
-            handle_feature_frame(feature);
+            // The capture ring already holds the full block. Use the samples
+            // consumed by this frame to exclude audio after the trigger.
+            const size_t unread_samples = sample_count - offset;
+            const uint64_t frame_end_sample = s_audio_samples_seen >= unread_samples
+                ? s_audio_samples_seen - unread_samples : 0;
+            handle_feature_frame(feature, frame_end_sample);
+#if defined(TATER_ROOM_VERIFIER_ENFORCE)
+            if (s_room_verifier_deadline_us) {
+                break;
+            }
+#endif
             if (s_boundary_session_running.load(std::memory_order_acquire)) {
                 break;
             }
@@ -4631,7 +4941,7 @@ void process_audio_frontend(const int16_t *pcm, size_t sample_count)
 
 extern "C" bool tater_wake_engine_read_capture_samples(uint64_t first, int16_t *output, size_t count)
 {
-#if TATER_BOARD_ATOM_ECHO
+#if TATER_BOARD_ATOM_ECHO || defined(TATER_ROOM_VERIFIER_ENABLED)
     if (!output || !count || !s_capture_ring_lock) return false;
     xSemaphoreTake(s_capture_ring_lock, portMAX_DELAY);
     uint64_t oldest = s_capture_ring_end_sample - s_capture_ring_count;
@@ -4788,6 +5098,9 @@ extern "C" esp_err_t tater_wake_engine_init(void)
         ESP_LOGW(TAG, "embedded wake boundary unavailable; wake detection will use legacy start");
     }
     (void)ensure_capture_ring();
+#endif
+#if defined(TATER_ROOM_VERIFIER_ENABLED)
+    tater_room_verifier::start();
 #endif
     ESP_LOGI(
         TAG,
@@ -4982,6 +5295,12 @@ extern "C" void tater_wake_engine_note_audio(const int16_t *pcm, size_t sample_c
     s_audio_last_min = min_sample;
     s_audio_last_max = max_sample;
     s_audio_last_update_us = esp_timer_get_time();
+#if defined(TATER_ROOM_VERIFIER_ENFORCE)
+    if (s_room_verifier_deadline_us && tater_protocol_voice_active()) {
+        s_room_verifier_deadline_us = 0;
+        s_boundary_reset_pending.store(true);
+    }
+#endif
 }
 
 extern "C" void tater_wake_engine_process(const int16_t *pcm, size_t sample_count)
@@ -5021,6 +5340,11 @@ extern "C" void tater_wake_engine_process(const int16_t *pcm, size_t sample_coun
         tater_wake_engine_reset();
     }
     const tater_live_settings_t *settings = tater_live_settings_get();
+#if defined(TATER_ROOM_VERIFIER_ENFORCE)
+    if (poll_room_verifier(settings)) {
+        return;
+    }
+#endif
     bool ota_running = tater_ota_is_running();
     if (s_timer_stop_mode_requested) {
         (void)enter_timer_stop_mode();
@@ -5057,6 +5381,9 @@ extern "C" void tater_wake_engine_add_status(cJSON *payload)
     cJSON *wake = cJSON_CreateObject();
     cJSON_AddBoolToObject(wake, "ready", s_ready);
     cJSON_AddStringToObject(wake, "active_wake_word", s_active_wake_word);
+#if defined(TATER_ROOM_VERIFIER_ENABLED)
+    tater_room_verifier::add_status(wake);
+#endif
 #if TATER_BOARD_ATOM_ECHO
     cJSON_AddBoolToObject(wake, "runtime_enabled", s_runtime_was_enabled);
     cJSON_AddStringToObject(wake, "active_model_source", s_active_model_source);

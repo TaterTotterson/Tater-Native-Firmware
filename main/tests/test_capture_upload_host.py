@@ -23,7 +23,8 @@ production = "\n\n".join(
     [function(protocol, signature) for signature in (
         "bool tater_protocol_audio_busy(void)", "bool tater_protocol_background_work_allowed(void)")]
     + [function(wake, signature) for signature in (
-        "int16_t &capture_ring_sample(", "uint8_t *snapshot_capture_audio(", "bool capture_upload_may_run()",
+        "int16_t &capture_ring_sample(", "uint8_t *snapshot_capture_audio(", "int16_t *snapshot_capture_audio_tail(",
+        "bool capture_upload_may_run()",
         "void free_capture_upload(", "bool requeue_capture_upload(", "void capture_upload_task(",
         "void poll_capture_upload()", "void queue_capture_upload(")]
 )
@@ -74,6 +75,7 @@ int64_t esp_timer_get_time() { return now_us; }
 int16_t ring[48000];
 int16_t *s_capture_ring = ring;
 size_t s_capture_ring_start = 47000, s_capture_ring_count = 10000;
+uint64_t s_capture_ring_end_sample = 32000;
 char s_active_wake_word[32] = "hey_tater", s_last_detection_profile[32] = "balanced";
 struct tater_live_settings_t {
     bool wake_audio_streaming = false;
@@ -97,7 +99,7 @@ unsigned alloc_attempts = 0;
 int fail_alloc_after = -1;
 std::set<void*> allocations;
 void *heap_caps_malloc(size_t size, unsigned caps) {
-    assert(caps == (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    assert(caps == (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) || caps == MALLOC_CAP_8BIT);
     ++alloc_attempts;
     if (fail_alloc_after == 0) return nullptr;
     if (fail_alloc_after > 0) --fail_alloc_after;
@@ -217,6 +219,16 @@ void reset() {
 }
 int main() {
     reset();
+    size_t anchored_samples = 0;
+    uint64_t anchored_end = 0;
+    auto *anchored = snapshot_capture_audio_tail(12000, &anchored_samples, &anchored_end, 31000);
+    assert(anchored && anchored_samples == 9000 && anchored_end == 31000);
+    assert(anchored[0] == ring[47000] && anchored[1000] == ring[0] && anchored[8999] == ring[7999]);
+    heap_caps_free(anchored);
+    assert(!snapshot_capture_audio_tail(12000, &anchored_samples, &anchored_end, 21999));
+    assert(anchored_samples == 0 && anchored_end == 0);
+    puts("PASS: delayed verification retains the trigger-aligned recording across ring wrap");
+
     s_current_state = TATER_STATE_LISTENING;
     queue();
     assert(allocations.size() == 2 && !http_inits && !task_attempts);

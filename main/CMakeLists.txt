@@ -93,8 +93,20 @@ idf_component_register(
         tflm_microfrontend
 )
 
-target_add_binary_data(${COMPONENT_LIB} "models/hey_tater.tflite" BINARY)
-target_add_binary_data(${COMPONENT_LIB} "models/hey_tater.boundary.tflite" BINARY)
+if(TATER_ROOM_VERIFIER_ENABLED)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE TATER_ROOM_VERIFIER_ENABLED=1 TATER_ROOM_VERIFIER_ENFORCE=1)
+    target_sources(${COMPONENT_LIB} PRIVATE
+        "room_verifier/observe.cc" "room_verifier/assets.cc" "room_verifier/profile.cc"
+        "room_verifier/decoder.cc" "room_verifier/frontend.cc")
+    set_source_files_properties("room_verifier/decoder.cc" "room_verifier/frontend.cc"
+        PROPERTIES COMPILE_OPTIONS "-O3")
+    target_add_binary_data(${COMPONENT_LIB} "room_verifier/hey_tater_verifier_profile.json" BINARY)
+    target_add_binary_data(${COMPONENT_LIB} "room_verifier/hey_tater_v13.tflite" BINARY)
+    target_add_binary_data(${COMPONENT_LIB} "room_verifier/hey_tater_boundary_v13.tflite" BINARY)
+else()
+    target_add_binary_data(${COMPONENT_LIB} "models/hey_tater.tflite" BINARY)
+    target_add_binary_data(${COMPONENT_LIB} "models/hey_tater.boundary.tflite" BINARY)
+endif()
 target_add_binary_data(${COMPONENT_LIB} "models/stop.tflite" BINARY)
 if(TATER_NATIVE_BUILD_ENV STREQUAL "voicepe")
     target_add_binary_data(${COMPONENT_LIB} "boards/voice_pe/xmos/ffva_v1.3.4-vod_upgrade.bin.zlib" BINARY)

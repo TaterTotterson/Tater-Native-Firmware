@@ -72,6 +72,7 @@ int uploads = 0;
 int mutex_depth = 0;
 int immediate_reply = 0;
 bool upload_ok = true;
+uint64_t last_capture_end_sample = UINT64_MAX;
 int64_t now_us = 1000000;
 void complete_wake_verification(uint32_t, bool, bool, const char*);
 void xSemaphoreTake(void*, int) { assert(mutex_depth++ == 0); }
@@ -82,7 +83,8 @@ void start_wake_session(const char*) { assert(mutex_depth == 0); ++starts; }
 void tater_wake_engine_reset() { assert(mutex_depth == 0); ++resets; }
 void poll_capture_upload() {} // Covered separately by the capture-upload harness.
 void heap_caps_free(void* ptr) { std::free(ptr); }
-int16_t* snapshot_capture_audio_tail(size_t, size_t* count) {
+int16_t* snapshot_capture_audio_tail(size_t, size_t* count, uint64_t*, uint64_t end_sample) {
+    last_capture_end_sample = end_sample;
     *count = 16;
     return static_cast<int16_t*>(std::calloc(*count, sizeof(int16_t)));
 }
@@ -101,6 +103,7 @@ void clear() {
     s_wake_verifier_last_reason[0] = '\0';
     starts = resets = uploads = mutex_depth = immediate_reply = 0;
     upload_ok = true;
+    last_capture_end_sample = UINT64_MAX;
     now_us = 1000000;
 }
 '''
@@ -110,7 +113,8 @@ int main() {
     tater_live_settings_t settings = {"enforce", 1000, 500};
 
     clear();
-    assert(queue_wake_verification(&settings, "Hey Juniper", false));
+    assert(queue_wake_verification(&settings, "Hey Juniper", false, 38400));
+    assert(last_capture_end_sample == 38400);
     assert(starts == 0 && s_wake_verifier_pending);
     now_us += 162000;
     tater_wake_engine_poll();
