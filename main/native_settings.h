@@ -23,6 +23,7 @@ typedef struct {
     bool capture_close_misses;
     float close_miss_threshold;
     char trainer_app_url[128];
+    bool room_verifier_enabled;
     char wake_verifier_mode[12];
     uint16_t wake_verifier_window_ms;
     uint16_t wake_verifier_timeout_ms;

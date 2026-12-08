@@ -26,7 +26,7 @@ static void test_sensitivity_changes_threshold(void)
     assert(high.probability_threshold < normal.probability_threshold);
 }
 
-static void test_tv_profile_is_sensitive_and_verified(void)
+static void test_tv_profile_uses_acoustic_detection(void)
 {
     tater_wake_detection_policy_t policy = tater_wake_detection_policy_make(
         "high", "tv_nearby", 0.99f, 5);
@@ -37,7 +37,6 @@ static void test_tv_profile_is_sensitive_and_verified(void)
     assert_close(policy.minimum_rise_score, -8.0f / 255.0f);
     assert(policy.min_active_windows == 3);
     assert(policy.cooldown_ms == 2400);
-    assert(policy.require_verification);
     assert(policy.probability_threshold < policy.peak_threshold);
 }
 
@@ -49,7 +48,6 @@ static void test_strict_profile_remains_conservative(void)
     assert_close(policy.probability_threshold, 247.0f / 255.0f);
     assert_close(policy.peak_threshold, policy.probability_threshold);
     assert(policy.min_active_windows == 4);
-    assert(!policy.require_verification);
 }
 
 static void test_aliases_and_short_window(void)
@@ -60,7 +58,6 @@ static void test_aliases_and_short_window(void)
     assert(policy.environment == TATER_WAKE_ENVIRONMENT_TV_NEARBY);
     assert(policy.sensitivity == TATER_WAKE_SENSITIVITY_HIGH);
     assert(policy.min_active_windows == 1);
-    assert(policy.require_verification);
     assert(policy.probability_threshold <= 0.99f);
     assert(tater_wake_environment_name(policy.environment)[0] == 't');
 }
@@ -68,7 +65,7 @@ static void test_aliases_and_short_window(void)
 int main(void)
 {
     test_sensitivity_changes_threshold();
-    test_tv_profile_is_sensitive_and_verified();
+    test_tv_profile_uses_acoustic_detection();
     test_strict_profile_remains_conservative();
     test_aliases_and_short_window();
     puts("wake detection policy host tests passed");

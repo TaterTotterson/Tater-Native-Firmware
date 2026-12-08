@@ -274,21 +274,23 @@ void record_timeout()
     failures.fetch_add(1);
 }
 
-void add_status(cJSON *wake)
+void add_status(cJSON *wake, bool enabled)
 {
     cJSON *status = cJSON_AddObjectToObject(wake, "room_verifier");
     if (!status) {
         return;
     }
     const bool selected = active.load();
-    cJSON_AddStringToObject(status, "mode", selected ? kMode : "off");
-    cJSON_AddBoolToObject(status, "ready", selected && ready.load());
+    cJSON_AddBoolToObject(status, "enabled", enabled);
+    cJSON_AddBoolToObject(status, "profile_available", selected);
+    cJSON_AddStringToObject(status, "mode", enabled && selected ? kMode : "off");
+    cJSON_AddBoolToObject(status, "ready", enabled && selected && ready.load());
     cJSON_AddNumberToObject(status, "observed", observed.load());
     cJSON_AddNumberToObject(status, "would_reject", would_reject.load());
     cJSON_AddNumberToObject(status, "skipped", skipped.load());
     cJSON_AddNumberToObject(status, "failures", failures.load());
     cJSON_AddNumberToObject(status, "arena_bytes", arena_bytes.load());
-    if (!selected) return;
+    if (!enabled || !selected) return;
 
     cJSON_AddNumberToObject(status, "threshold", cutoff.load());
     if (observed.load()) {

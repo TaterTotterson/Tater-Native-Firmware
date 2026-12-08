@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.1
+
+- **On-device verifier control.** Satellite1, Voice PE, ReSpeaker XVF3800 and ESP32-S3-BOX-3 can turn local wake verification on or off live from Tater or the Home Assistant bridge. It defaults to On when the active wake bundle includes a verifier.
+- **TV Nearby follows your verifier settings.** STT runs when you select it. Choose On-device Off and STT On to use STT verification on its own.
+- **Atom Echo 0.8.6.** The original M5Stack Atom Echo receives the STT wake-check change through its existing STT controls.
+- **Controller updates.** Open Wake Verifier to apply either setting to all satellites or one at a time. [Tater 3.0.18](https://github.com/TaterTotterson/Tater/releases/tag/v3.0.18) · [Home Assistant bridge 1.4.46](https://github.com/TaterTotterson/Tater-Home-Assistant-Satellites/releases/tag/v1.4.46)
+
 ## 0.9.0
 
 - **On-device wake verification.** Satellite1, Voice PE, ReSpeaker XVF3800 and ESP32-S3-BOX-3 can now check the wake phrase locally after microWakeWord triggers, helping block false wakes from similar phrases, TV audio and room noise.

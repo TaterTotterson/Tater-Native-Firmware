@@ -199,6 +199,7 @@ void tater_live_settings_init_defaults(void)
     s_settings.capture_close_misses = false;
     s_settings.close_miss_threshold = 0.80f;
     strlcpy_or_empty(s_settings.trainer_app_url, "http://trainer.local:8789", sizeof(s_settings.trainer_app_url));
+    s_settings.room_verifier_enabled = true;
     strlcpy_or_empty(s_settings.wake_verifier_mode, "off", sizeof(s_settings.wake_verifier_mode));
     s_settings.wake_verifier_window_ms = TATER_BOARD_ATOM_ECHO ? 1500 : 1000;
     s_settings.wake_verifier_timeout_ms = 500;
@@ -399,6 +400,10 @@ bool tater_live_settings_apply_json(const cJSON *payload)
     if (cJSON_IsString(trainer_app_url) && trainer_app_url->valuestring) {
         strlcpy_or_empty(s_settings.trainer_app_url, trainer_app_url->valuestring, sizeof(s_settings.trainer_app_url));
     }
+#if defined(TATER_ROOM_VERIFIER_ENABLED)
+    s_settings.room_verifier_enabled = json_bool(cJSON_GetObjectItemCaseSensitive(payload, "room_verifier_enabled"),
+        s_settings.room_verifier_enabled);
+#endif
     if (cJSON_IsString(wake_verifier_mode) && wake_verifier_mode->valuestring) {
         const char *mode = wake_verifier_mode->valuestring;
         if (strcmp(mode, "observe") == 0 || strcmp(mode, "enforce") == 0) {
@@ -604,6 +609,9 @@ void tater_live_settings_add_status(cJSON *payload)
     cJSON_AddBoolToObject(settings, "capture_close_misses", s_settings.capture_close_misses);
     cJSON_AddNumberToObject(settings, "close_miss_threshold", s_settings.close_miss_threshold);
     cJSON_AddStringToObject(settings, "trainer_app_url", s_settings.trainer_app_url);
+#if defined(TATER_ROOM_VERIFIER_ENABLED)
+    cJSON_AddBoolToObject(settings, "room_verifier_enabled", s_settings.room_verifier_enabled);
+#endif
     cJSON_AddStringToObject(settings, "wake_verifier_mode", s_settings.wake_verifier_mode);
     cJSON_AddNumberToObject(settings, "wake_verifier_window_ms", s_settings.wake_verifier_window_ms);
     cJSON_AddNumberToObject(settings, "wake_verifier_timeout_ms", s_settings.wake_verifier_timeout_ms);

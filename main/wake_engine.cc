@@ -335,7 +335,6 @@ float s_last_rise_score = 0.0f;
 uint8_t s_last_active_window_count = 0;
 uint8_t s_last_min_active_windows = 0;
 uint16_t s_last_cooldown_ms = 0;
-bool s_last_verification_required = false;
 int32_t s_last_raw_score = 0;
 char s_last_detection_profile[32] = "balanced";
 char s_last_reject_reason[32] = "";
@@ -535,7 +534,6 @@ void reset_buffers()
     s_last_active_window_count = 0;
     s_last_min_active_windows = 0;
     s_last_cooldown_ms = 0;
-    s_last_verification_required = false;
     s_last_raw_score = 0;
     s_last_reject_reason[0] = '\0';
     std::memset(s_feature_history, 0, sizeof(s_feature_history));
@@ -1543,16 +1541,9 @@ bool capture_settings_enabled(const tater_live_settings_t *settings)
     if (!settings) {
         return false;
     }
-    tater_wake_detection_policy_t policy = tater_wake_detection_policy_make(
-        settings->wake_sensitivity,
-        settings->wake_environment,
-        settings->wake_threshold,
-        settings->wake_sliding_window
-    );
     return settings->capture_wake_audio
         || settings->capture_close_misses
-        || std::strcmp(settings->wake_verifier_mode, "off") != 0
-        || policy.require_verification;
+        || std::strcmp(settings->wake_verifier_mode, "off") != 0;
 }
 
 void append_capture_audio(const int16_t *pcm, size_t sample_count)
@@ -3798,30 +3789,29 @@ void poll_wake_verification_timeout()
 bool queue_wake_verification(
     const tater_live_settings_t *settings,
     const char *wake_word,
-    bool force_enforce,
     [[maybe_unused]] uint64_t end_sample = UINT64_MAX
 )
 {
 #if TATER_BOARD_ATOM_ECHO
-    bool verify = settings && (force_enforce || std::strcmp(settings->wake_verifier_mode, "off") != 0);
+    bool verify = settings && std::strcmp(settings->wake_verifier_mode, "off") != 0;
     char history[128]; format_probability_history(history, sizeof(history));
     return queue_atom_wake_audio(settings, "wake_detected", wake_word, verify,
-        verify && (force_enforce || std::strcmp(settings->wake_verifier_mode, "enforce") == 0),
+        verify && (std::strcmp(settings->wake_verifier_mode, "enforce") == 0),
         s_last_score, s_last_average, s_last_probability_threshold, s_last_active_window_count,
         s_last_min_active_windows, s_last_detection_profile, s_last_peak_threshold, s_last_rise_score, history);
 #else
     if (settings && settings->wake_audio_streaming && settings->wake_audio_streaming_version == 2) {
-        bool verify = force_enforce || std::strcmp(settings->wake_verifier_mode, "off") != 0;
+        bool verify = std::strcmp(settings->wake_verifier_mode, "off") != 0;
         char history[128]; format_probability_history(history, sizeof(history));
         return queue_native_wake_audio(settings, "wake_detected", wake_word, verify,
-            verify && (force_enforce || std::strcmp(settings->wake_verifier_mode, "enforce") == 0),
+            verify && (std::strcmp(settings->wake_verifier_mode, "enforce") == 0),
             s_last_score, s_last_average, s_last_probability_threshold, s_last_active_window_count,
             s_last_min_active_windows, s_last_detection_profile, s_last_peak_threshold, s_last_rise_score, history, end_sample);
     }
-    if (!settings || (!force_enforce && std::strcmp(settings->wake_verifier_mode, "off") == 0)) {
+    if (!settings || (std::strcmp(settings->wake_verifier_mode, "off") == 0)) {
         return false;
     }
-    bool enforce = force_enforce || std::strcmp(settings->wake_verifier_mode, "enforce") == 0;
+    bool enforce = std::strcmp(settings->wake_verifier_mode, "enforce") == 0;
     size_t requested_samples = (
         (size_t)kAudioSampleRate * (size_t)settings->wake_verifier_window_ms
     ) / 1000U;
@@ -3878,7 +3868,7 @@ bool queue_wake_verification(
         TAG,
         "wake verifier queued request=%lu mode=%s samples=%u timeout_ms=%u",
         (unsigned long)request_id,
-        force_enforce ? "tv_enforce" : settings->wake_verifier_mode,
+        settings->wake_verifier_mode,
         (unsigned)sample_count,
         (unsigned)settings->wake_verifier_timeout_ms
     );
@@ -4613,7 +4603,6 @@ bool score_window_triggered(float score)
         s_last_min_active_windows = 1;
         s_last_rise_score = score_window_rise_score(count, stop_window);
         s_last_cooldown_ms = 0;
-        s_last_verification_required = false;
         if (count < stop_window) {
             std::snprintf(s_last_reject_reason, sizeof(s_last_reject_reason), "%s", "warming_up");
             return false;
@@ -4666,7 +4655,6 @@ bool score_window_triggered(float score)
     s_last_min_active_windows = policy.min_active_windows;
     s_last_rise_score = score_window_rise_score(count, window);
     s_last_cooldown_ms = policy.cooldown_ms;
-    s_last_verification_required = policy.require_verification;
 
     if (count < window) {
         std::snprintf(s_last_reject_reason, sizeof(s_last_reject_reason), "%s", "warming_up");
@@ -4740,13 +4728,9 @@ void dispatch_wake_detection(
         return;
     }
 
-    bool verifier_queued = queue_wake_verification(settings, wake_word, s_last_verification_required, end_sample);
-    bool verifier_enforced = verifier_queued
-        && settings
-        && (
-            s_last_verification_required
-            || std::strcmp(settings->wake_verifier_mode, "enforce") == 0
-        );
+    bool verifier_queued = queue_wake_verification(settings, wake_word, end_sample);
+    bool verifier_enforced = verifier_queued && settings
+        && std::strcmp(settings->wake_verifier_mode, "enforce") == 0;
     if (TATER_BOARD_ATOM_ECHO || !verifier_enforced) {
         start_wake_session(wake_word);
     }
@@ -4767,8 +4751,9 @@ bool poll_room_verifier(const tater_live_settings_t *settings)
     }
 
     using tater_room_verifier::Result;
-    const Result result = tater_room_verifier::result();
-    const bool expired = esp_timer_get_time() >= s_room_verifier_deadline_us;
+    const bool enabled = settings->room_verifier_enabled;
+    const Result result = enabled ? tater_room_verifier::result() : Result::NotApplicable;
+    const bool expired = enabled && esp_timer_get_time() >= s_room_verifier_deadline_us;
     if (result == Result::Pending && !expired) {
         return true;
     }
@@ -4879,7 +4864,9 @@ void handle_feature_frame(const int8_t *feature, [[maybe_unused]] uint64_t frame
     s_cooldown_until_us = trigger_time_us + ((int64_t)s_last_cooldown_ms * 1000);
     s_last_detection_sample = s_audio_samples_seen;
 #if defined(TATER_ROOM_VERIFIER_ENABLED)
-    const auto result = tater_room_verifier::check(frame_end_sample);
+    const auto result = !settings || settings->room_verifier_enabled
+        ? tater_room_verifier::check(frame_end_sample)
+        : tater_room_verifier::Result::NotApplicable;
 #if defined(TATER_ROOM_VERIFIER_ENFORCE)
     if (result == tater_room_verifier::Result::Pending) {
         // Keep capturing microphone PCM while the worker scores the trigger.
@@ -5382,7 +5369,8 @@ extern "C" void tater_wake_engine_add_status(cJSON *payload)
     cJSON_AddBoolToObject(wake, "ready", s_ready);
     cJSON_AddStringToObject(wake, "active_wake_word", s_active_wake_word);
 #if defined(TATER_ROOM_VERIFIER_ENABLED)
-    tater_room_verifier::add_status(wake);
+    const auto *settings = tater_live_settings_get();
+    tater_room_verifier::add_status(wake, !settings || settings->room_verifier_enabled);
 #endif
 #if TATER_BOARD_ATOM_ECHO
     cJSON_AddBoolToObject(wake, "runtime_enabled", s_runtime_was_enabled);
@@ -5485,7 +5473,6 @@ extern "C" void tater_wake_engine_add_status(cJSON *payload)
     cJSON_AddNumberToObject(wake, "last_active_windows", s_last_active_window_count);
     cJSON_AddNumberToObject(wake, "last_min_active_windows", s_last_min_active_windows);
     cJSON_AddNumberToObject(wake, "last_rise_score", s_last_rise_score);
-    cJSON_AddBoolToObject(wake, "last_verification_required", s_last_verification_required);
     cJSON_AddStringToObject(wake, "last_reject_reason", s_last_reject_reason);
     cJSON_AddStringToObject(wake, "last_error", s_last_error);
     cJSON_AddBoolToObject(wake, "runtime_enabled", s_runtime_was_enabled);

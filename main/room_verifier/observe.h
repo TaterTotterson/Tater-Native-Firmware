@@ -17,6 +17,6 @@ bool detector_policy(float *threshold, uint8_t *window);
 Result check(uint64_t trigger_end_sample);
 Result result();
 void record_timeout();
-void add_status(cJSON *wake);
+void add_status(cJSON *wake, bool enabled);
 
 }  // namespace tater_room_verifier

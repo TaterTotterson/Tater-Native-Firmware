@@ -113,7 +113,7 @@ int main() {
     tater_live_settings_t settings = {"enforce", 1000, 500};
 
     clear();
-    assert(queue_wake_verification(&settings, "Hey Juniper", false, 38400));
+    assert(queue_wake_verification(&settings, "Hey Juniper", 38400));
     assert(last_capture_end_sample == 38400);
     assert(starts == 0 && s_wake_verifier_pending);
     now_us += 162000;
@@ -128,7 +128,7 @@ int main() {
     std::puts("PASS: prompt HA rejection blocks wake without allocating a timeout task");
 
     clear();
-    assert(queue_wake_verification(&settings, "Hey Tater", false));
+    assert(queue_wake_verification(&settings, "Hey Tater"));
     complete_wake_verification(s_wake_verifier_last_id, true, false, "matched");
     complete_wake_verification(s_wake_verifier_last_id, true, false, "matched");
     now_us += 1000000;
@@ -137,7 +137,7 @@ int main() {
     std::puts("PASS: accepted and duplicate replies start exactly one session");
 
     clear();
-    assert(queue_wake_verification(&settings, "Hey Tater", false));
+    assert(queue_wake_verification(&settings, "Hey Tater"));
     now_us = s_wake_verifier_deadline_us - 1;
     tater_wake_engine_poll();
     assert(starts == 0);
@@ -152,7 +152,7 @@ int main() {
 
     clear();
     settings.wake_verifier_timeout_ms = 2000;
-    assert(queue_wake_verification(&settings, "Hey Tater", false));
+    assert(queue_wake_verification(&settings, "Hey Tater"));
     now_us += 1999999;
     tater_wake_engine_poll();
     assert(starts == 0);
@@ -163,11 +163,11 @@ int main() {
     std::puts("PASS: configured timeout is honored");
 
     clear();
-    assert(queue_wake_verification(&settings, "Hey Tater", false));
+    assert(queue_wake_verification(&settings, "Hey Tater"));
     uint32_t previous_id = s_wake_verifier_last_id;
     complete_wake_verification(previous_id, false, false, "transcript_mismatch");
     now_us += 200000;
-    assert(queue_wake_verification(&settings, "Hey Tater", false));
+    assert(queue_wake_verification(&settings, "Hey Tater"));
     uint32_t current_id = s_wake_verifier_last_id;
     complete_wake_verification(previous_id, true, false, "stale_acceptance");
     assert(starts == 0 && s_wake_verifier_pending_id == current_id);
@@ -181,7 +181,7 @@ int main() {
     for (int reply : {-1, 1}) {
         clear();
         immediate_reply = reply;
-        assert(queue_wake_verification(&settings, "Hey Tater", false));
+        assert(queue_wake_verification(&settings, "Hey Tater"));
         assert(!s_wake_verifier_pending && s_wake_verifier_deadline_us == 0);
         now_us += 1000000;
         tater_wake_engine_poll();
@@ -192,14 +192,14 @@ int main() {
 
     clear();
     upload_ok = false;
-    assert(queue_wake_verification(&settings, "Hey Tater", false));
+    assert(queue_wake_verification(&settings, "Hey Tater"));
     assert(starts == 1 && s_wake_verifier_deadline_us == 0 && s_wake_verifier_fail_open == 1);
     assert(std::strcmp(s_wake_verifier_last_reason, "queue_fail_open") == 0);
     std::puts("PASS: existing upload-unavailable fail-open behavior is preserved");
 
     clear();
     std::strcpy(settings.wake_verifier_mode, "observe");
-    assert(queue_wake_verification(&settings, "Hey Tater", false));
+    assert(queue_wake_verification(&settings, "Hey Tater"));
     assert(!s_wake_verifier_pending && s_wake_verifier_deadline_us == 0);
     now_us += 1000000;
     tater_wake_engine_poll();
@@ -210,13 +210,10 @@ int main() {
 
     clear();
     std::strcpy(settings.wake_verifier_mode, "off");
-    assert(!queue_wake_verification(&settings, "Hey Tater", false));
+    assert(!queue_wake_verification(&settings, "Hey Tater"));
     assert(uploads == 0);
-    assert(queue_wake_verification(&settings, "Hey Tater", true));
-    assert(s_wake_verifier_pending && s_wake_verifier_deadline_us > now_us);
-    complete_wake_verification(s_wake_verifier_last_id, false, false, "tv_rejection");
-    assert(starts == 0 && resets == 1);
-    std::puts("PASS: Off mode and forced TV-profile enforcement remain distinct");
+    assert(!s_wake_verifier_pending && s_wake_verifier_deadline_us == 0);
+    std::puts("PASS: Off mode skips STT verification");
 }
 '''
 

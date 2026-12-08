@@ -25,7 +25,6 @@ typedef struct {
     float minimum_rise_score;
     uint8_t min_active_windows;
     uint16_t cooldown_ms;
-    bool require_verification;
 } tater_wake_detection_policy_t;
 
 tater_wake_detection_policy_t tater_wake_detection_policy_make(

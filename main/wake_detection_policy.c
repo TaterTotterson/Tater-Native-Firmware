@@ -141,7 +141,6 @@ tater_wake_detection_policy_t tater_wake_detection_policy_make(
             policy.minimum_rise_score = -8.0f * WAKE_SCORE_STEP;
             policy.min_active_windows = (uint8_t)((window + 1U) / 2U);
             policy.cooldown_ms = 2400;
-            policy.require_verification = true;
             break;
         case TATER_WAKE_ENVIRONMENT_BALANCED:
         default:
